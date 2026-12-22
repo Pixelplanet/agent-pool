@@ -1477,6 +1477,54 @@ check "after resume the chain succeeds" is "$rc:$(ap chain status "$cid" --json 
 check "the build step continued as a followup in its sandbox" matches "$(ap chain status "$cid" --json | jq -r '.steps[0].ref')" '#f1$'
 ap chain delete "$cid" >/dev/null
 
+# A later step continues in the failed step's sandbox: the resumed step is a newer entry of the same
+# job, and must run before the older entry that waits for it (they once waited for each other).
+cat > "$T/q42.yaml" <<'EOF2'
+steps:
+  build:
+    profile: small
+    brief: FAILONCE build it
+  review:
+    after: build
+    profile: small
+    brief: review. REVIEW_FINDINGS:none
+  direct:
+    followup_of: build
+    after: build
+    message: goes on
+  fix:
+    followup_of: build
+    after: review
+    message: fixes it
+EOF2
+cid=$(ap chain start "$T/q42.yaml" 2>/dev/null); ap chain wait "$cid" --timeout 60 >/dev/null 2>&1 || true
+check "precondition: build failed, its followups and the review cancelled" is "$(ap chain status "$cid" --json | jq -r '[.steps[].state] | join(",")')" "failed,cancelled,cancelled,cancelled"
+ap chain resume "$cid" >/dev/null
+rc=0; ap chain wait "$cid" --timeout 90 >/dev/null 2>&1 || rc=$?
+check "resume: the step runs before older followups in its sandbox that wait for it" is "$rc:$(ap chain status "$cid" --json | jq -r '[.steps[].state] | join(",")')" "0:done,done,done,done"
+ap chain stop "$cid" >/dev/null 2>&1 || true; ap chain delete "$cid" >/dev/null
+# The same while the older followup already waits (here for another step that still runs).
+cat > "$T/w42.yaml" <<'EOF2'
+steps:
+  build:
+    profile: small
+    brief: FAILONCE build it
+  slow:
+    profile: small
+    brief: SLEEP=12 slow
+  fix:
+    followup_of: build
+    after: [build, slow]
+    message: fixes it
+EOF2
+cid=$(ap chain start "$T/w42.yaml" 2>/dev/null); bj=$(ap chain status "$cid" --json | jq -r '.steps[0].job')
+for _i in $(seq 1 40); do [[ "$(mf "$bj" .current_entry)" == 1 ]] && break; sleep 0.25; done
+check "precondition: build failed and its followup already waits" is "$(ap chain status "$cid" --json | jq -r '.steps[0].state'):$(mf "$bj" .status)" "failed:waiting"
+ap chain resume "$cid" >/dev/null
+rc=0; ap chain wait "$cid" --timeout 90 >/dev/null 2>&1 || rc=$?
+check "resume: a followup that already waits lets the resumed step go first" is "$rc:$(ap chain status "$cid" --json | jq -r '[.steps[].state] | join(",")')" "0:done,done,done"
+ap chain stop "$cid" >/dev/null 2>&1 || true; ap chain delete "$cid" >/dev/null
+
 echo "AUTO_RESUME=on" >> "$AGENT_POOL_CONFIG"
 printf 'steps:\n  build:\n    profile: small\n    brief: SLEEP=8 build\n  review:\n    after: build\n    profile: small\n    model: sonnet\n    brief: review\n' > "$T/c42.yaml"
 cid=$(ap chain start "$T/c42.yaml" 2>/dev/null)

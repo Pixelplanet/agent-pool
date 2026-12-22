@@ -2650,9 +2650,22 @@ wait_and_release() {
     [[ "$cond" == *"exit("* ]] && after_any=true
     read -r -a refs <<<"$after"
   }
+  # A step resumed by chain resume is a newer entry of the same job, and older entries may wait for
+  # it, directly or through other steps' jobs. In entry order both would wait forever: let it go first.
+  yield_to_resumed() {
+    [[ "$kind" == entry ]] || return 0
+    local q='(.current_entry as $c | (.followup_queue // []) as $q
+      | if any($q[]; .n == $c and .resumed == true) then null
+        else ([$q[] | select(.status == "pending" and .resumed == true)] | first) end)'
+    jq -e "$q != null" "$d/meta.json" >/dev/null 2>&1 || return 0
+    mset "$id" "$q as \$e | if \$e == null then . else .current_entry as \$c
+      | .followup_queue |= map(if .n == \$c then .status = \"pending\" elif .n == \$e.n then .status = \"waiting\" else . end)
+      | .current_entry = \$e.n | .waiting_for = \"after \" + (\$e.after | join(\", \")) end"
+  }
   read_deps
   if [[ -n "$after" ]]; then mset "$id" --arg w "after ${after// /, }" '.waiting_for=$w'; fi
   while :; do
+    yield_to_resumed
     read_deps
     all_final=true; bad=""; skipped_dep=""
     for r in "${refs[@]}"; do
@@ -4315,8 +4328,10 @@ resume_job() {
   [[ -n "$step" ]] && args+=(--step "$step")
   [[ -n "$script" ]] && args+=(--script-b64 "$(printf '%s' "$script" | base64 -w0)")
   "$ROOT/bin/agentctl" "${args[@]}" >/dev/null 2>"$d/.resume.err" || { rm -f "$msg"; cat "$d/.resume.err" >&2; return 1; }
-  rm -f "$msg"; mset "$id" '.interrupted = false'
-  echo "$id#f$(cat "$d/.last_entry")"
+  rm -f "$msg"; n=$(cat "$d/.last_entry")
+  # .resumed: it runs before older entries of this job, which may depend on it (wait_and_release).
+  mset "$id" --argjson n "$n" '.interrupted = false | .followup_queue |= map(if .n == $n then .resumed = true else . end)'
+  echo "$id#f$n"
 }
 # Point everything in chain $1 that refers to $2 (a step's old reference) at $3 instead:
 # the chain file, waiting jobs' and entries' dependencies and conditions, and their briefs.
