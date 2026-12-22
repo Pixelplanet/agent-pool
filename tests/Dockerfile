@@ -6,7 +6,7 @@
 #
 # The suite runs as an unprivileged user (it refuses to run as root-owned state in some checks) and
 # takes a few minutes. Select sections with TEST_ONLY, see CONTRIBUTING.md.
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       bash ca-certificates curl git jq procps python3 util-linux bsdextrautils \
