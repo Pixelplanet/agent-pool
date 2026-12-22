@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Fake Google Antigravity CLI (agy) for tests: emits agy stream-json events, commits,
+# pushes, and writes result.md.
+# Prompt keywords: FAIL, FAILONCE, DENIED, SLEEP=N, NORESULT, NOEVENT, REVIEW_FINDINGS:<text>.
+set -euo pipefail
+conv="" model="" effort="" mode="" settings="" input_fmt="" output_fmt=""
+# Like the real agy 1.5.x: help goes to stderr, `models` prints "id<TAB>label" on stdout.
+if [[ "${1:-}" == --help ]]; then
+  {
+    echo "Usage of agy:"
+    echo "  --model                         Model for the current CLI session"
+    [[ -n "${FAKE_AGY_NO_EFFORT:-}" ]] || echo "  --effort                        Reasoning effort for the current CLI session (low|medium|high|xhigh|max)"
+    echo
+    echo "Available subcommands:"
+    [[ -n "${FAKE_AGY_NO_MODELS:-}" ]] || echo "  models          List available models"
+    echo "  usage           Show account quota usage"
+  } >&2
+  exit 0
+fi
+if [[ "${1:-}" == models && -z "${FAKE_AGY_NO_MODELS:-}" ]]; then
+  echo "Fetching available models..." >&2
+  printf '%s\t%s\n' gemini-4-neon-medium "Gemini 4 Neon (Medium)" gemini-4-neon-high "Gemini 4 Neon (High)" \
+    gemini-4-hydrogen-low "Gemini 4 Hydrogen (Low)" gemini-4-carbon-high "Gemini 4 Carbon (High)" \
+    gemini-pro-orchestrator-neon "Orchestrator (Neon)"
+  exit 0
+fi
+while (($#)); do case $1 in
+  --conversation) conv=$2; shift 2;;
+  --model) model=$2; shift 2;;
+  --effort) effort=$2; shift 2;;
+  --mode) mode=$2; shift 2;;
+  --settings) settings=$2; shift 2;;
+  --input-format) input_fmt=$2; shift 2;;
+  --output-format) output_fmt=$2; shift 2;;
+  --print-timeout) shift 2;;
+  --dangerously-skip-permissions) shift;;
+  *) shift;; esac; done
+
+echo "model=${model:-none} effort=${effort:-none} conv=${conv:-none} mode=${mode:-none} settings=${settings:-none} input_fmt=${input_fmt:-none} output_fmt=${output_fmt:-none} autoupdate=${AGY_CLI_DISABLE_AUTO_UPDATE:-unset} ssh_conn=${SSH_CONNECTION:-unset} gemini_key=${GEMINI_API_KEY:-none} claude_tok=${CLAUDE_CODE_OAUTH_TOKEN:-none}" >> "$SB_HOME/agy-args.log"
+
+raw_in=$(cat)
+if [[ "$input_fmt" == stream-json ]]; then
+  prompt=$(jq -r '.message.content // empty' <<<"$raw_in")
+else
+  prompt=$raw_in
+fi
+echo "$prompt" >> "$SB_HOME/prompts.log"
+
+sid=${conv:-agy-sess-$RANDOM$RANDOM}
+echo "{\"event\":\"init\",\"conversation_id\":\"$sid\",\"init\":{\"cwd\":\"$PWD\",\"tools\":[\"run_command\",\"write_to_file\"],\"permission_mode\":\"bypass\"}}"
+echo "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"$sid\",\"step_index\":0,\"state\":\"DONE\",\"step_type\":\"user_input\"}}"
+echo "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"$sid\",\"step_index\":1,\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{\"parameters\":{\"command\":\"make test\"},\"output\":\"ok\"}}}"
+echo "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"$sid\",\"step_index\":2,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"working on it\",\"usage\":{\"input_tokens\":500,\"output_tokens\":200,\"thinking_tokens\":120,\"cache_read_tokens\":3000,\"total_tokens\":700}}}"
+
+if [[ $prompt =~ SLEEP=([0-9]+) ]]; then sleep "${BASH_REMATCH[1]}"; fi
+if [[ $prompt == *FAILONCE* && ! -e "$SB_HOME/.failed-once" ]]; then touch "$SB_HOME/.failed-once"; exit 1; fi
+if [[ $prompt == *FAIL* && $prompt != *FAILONCE* ]]; then
+  echo "{\"event\":\"result\",\"result\":{\"conversation_id\":\"$sid\",\"status\":\"ERROR\",\"error\":\"simulated agy failure\",\"duration_seconds\":1.2,\"num_turns\":1,\"usage\":{\"input_tokens\":100,\"output_tokens\":40,\"thinking_tokens\":20,\"cache_read_tokens\":0,\"total_tokens\":140}}}"
+  exit 1
+fi
+if [[ $prompt == *DENIED* ]]; then
+  echo "{\"event\":\"result\",\"result\":{\"conversation_id\":\"$sid\",\"status\":\"SUCCESS\",\"response\":\"\",\"denied_actions\":[{\"display_name\":\"run_command\"}],\"duration_seconds\":2.0,\"num_turns\":1,\"usage\":{\"input_tokens\":100,\"output_tokens\":40,\"thinking_tokens\":10,\"cache_read_tokens\":0,\"total_tokens\":140}}}"
+  exit 0
+fi
+
+branch=$(git rev-parse --abbrev-ref HEAD)
+seen=no; [[ -f local-only.txt ]] && seen=yes
+edit=no; grep -q "local edit" README.md && edit=yes
+echo "agy run $(date +%s%N) conv=${conv:-none}" >> work.txt
+git add -A && git commit -qm "fake agy work"
+git push -q -u origin "$branch"
+if [[ $prompt != *NORESULT* ]]; then
+  {
+    echo "## Summary"
+    echo "- agy did the thing (conv=${conv:-none}, saw-untracked=$seen, saw-edit=$edit)"
+    echo "## Branch"
+    echo "$branch"
+  } > "$SB_HOME/job/result.md"
+fi
+if [[ $prompt =~ REVIEW_FINDINGS:([^$'\n']*) ]]; then echo "FINDINGS: ${BASH_REMATCH[1]}" >> "$SB_HOME/job/result.md"; fi
+[[ $prompt == *NOEVENT* ]] && exit 0
+echo "{\"event\":\"result\",\"result\":{\"conversation_id\":\"$sid\",\"status\":\"SUCCESS\",\"response\":\"done\",\"duration_seconds\":42.5,\"num_turns\":2,\"usage\":{\"input_tokens\":1500,\"output_tokens\":600,\"thinking_tokens\":400,\"cache_read_tokens\":9000,\"total_tokens\":2100}}}"

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Fake `uv` for tests: only `uv tool install [--force] mistral-vibe==X.Y.Z`, which "installs" that Vibe version
+# (the fake vibe reports the version kept in $HOME/.vibe-version). Every call is logged to $SB_HOME/uv-args.
+# FAKE_UV_FAIL=1: the install fails as an unreachable index would; FAKE_UV_WRONG=1: it "succeeds" but installs nothing.
+set -euo pipefail
+LOGD=${SB_HOME:-$HOME}
+printf '%s\n' "$*" >> "$LOGD/uv-args"
+[[ "${1:-}" == tool && "${2:-}" == install ]] || { echo "fake uv: only 'tool install' is modelled" >&2; exit 2; }
+shift 2
+spec=""; while (($#)); do case $1 in --force) shift;; -*) shift;; *) spec=$1; shift;; esac; done
+[[ "$spec" =~ ^mistral-vibe==([0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo "fake uv: unsupported package '$spec'" >&2; exit 2; }
+if [[ -n "${FAKE_UV_FAIL:-}" ]]; then
+  echo "error: Failed to fetch: https://pypi.org/simple/mistral-vibe/ (network unreachable)" >&2; exit 1
+fi
+[[ -n "${FAKE_UV_WRONG:-}" ]] || echo "${BASH_REMATCH[1]}" > "$LOGD/.vibe-version"
+echo "Installed 3 executables: vibe, vibe-acp, vibe-app-server"

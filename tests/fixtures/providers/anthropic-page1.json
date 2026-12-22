@@ -1,0 +1,4 @@
+{"data":[
+ {"type":"model","id":"vendor/model-a1","display_name":"Model A1","created_at":"2026-11-01T00:00:00Z"},
+ {"type":"model","id":"vendor/model-a2","display_name":"Model A2","created_at":"2026-11-01T00:00:00Z"}
+],"has_more":true,"first_id":"vendor/model-a1","last_id":"vendor/model-a2"}

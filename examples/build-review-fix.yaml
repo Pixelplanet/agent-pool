@@ -1,0 +1,56 @@
+# Build -> independent review -> fix in the build's sandbox -> re-review if something was serious.
+# Start it from the project repo:  ap chain start build-review-fix.yaml
+# Reference: docs/CHAINS.md
+name: build-review-fix
+# One line each, shown in the dashboard: what the flow and each step do, in plain words.
+description: Implement the change, review it independently, fix the findings
+steps:
+  build:
+    task: implement the change
+    description: Implement the change described in briefs/build.md
+    profile: large
+    model: sonnet
+    effort: high
+    brief_file: briefs/build.md
+  review:
+    task: independent review
+    description: Review the change for correctness, tests and edge cases
+    after: build
+    base_job: build
+    profile: review
+    model: sonnet
+    effort: high
+    brief: |
+      You are reviewing someone else's change. Do not modify or push anything.
+      Review {{base:build}}..{{branch:build}} in this repository:
+      {{diffstat:build}}
+      Check correctness, error handling, tests and edge cases. The author's own summary
+      follows; treat it as claims to check, not as facts:
+      {{result:build}}
+      List each real problem with file:line, severity (high/medium/low) and why.
+      End result.md with the FINDINGS: line.
+  fix:
+    task: fix review findings
+    description: Fix what the review found
+    followup_of: build
+    fresh: true
+    after: review
+    if: findings(review) > 0
+    message: |
+      An independent reviewer found these issues:
+      {{result:review}}
+      Check each one. Fix what holds, explain in result.md what you didn't change and why.
+      Run the tests again, push, and update result.md.
+  rereview:
+    task: re-review after the fix
+    description: Re-review the fixes for the serious findings
+    after: fix
+    base_job: build
+    if: findings_high(review) > 0
+    profile: review
+    model: sonnet
+    brief: |
+      Re-review {{base:build}}..{{branch:build}} (read only). The first review found:
+      {{result:review}}
+      Check whether those are fixed and whether the fix introduced new problems.
+      End result.md with the FINDINGS: line.

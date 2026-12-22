@@ -1,0 +1,359 @@
+/* Models page (model policy editor). Loaded after app.css, which provides the theme variables,
+   the header, buttons, segmented controls and inputs. */
+.mp-page [hidden], .mp-foot[hidden] { display: none !important; }
+.mp-home { color: inherit; }
+.mp-home:hover { text-decoration: none; color: var(--running); }
+.mp-crumb { color: var(--ink-soft); font-weight: 500; }
+
+/* Status line + help */
+.mp-statusline { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.2rem 1rem; margin: 0.1rem 0 0.6rem; }
+.mp-meta { margin: 0; font-size: 0.82rem; color: var(--ink-soft); }
+.mp-help { font-size: 0.82rem; color: var(--ink-soft); max-width: 78ch; }
+.mp-help summary { cursor: pointer; color: var(--running); }
+.mp-help[open] { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 0.4rem 0.8rem; }
+.mp-help ul { margin: 0.35rem 0 0.2rem; padding-left: 1.1rem; }
+.mp-help li { margin-bottom: 0.15rem; }
+.mp-banner {
+  margin: 0 0 0.6rem;
+  padding: 0.5rem 0.85rem;
+  background: var(--surface);
+  border-left: 4px solid var(--running);
+  border-radius: 0 6px 6px 0;
+  font-size: 0.88rem;
+}
+.mp-banner.warn { border-left-color: var(--queued); }
+.mp-banner.err { border-left-color: var(--failed); }
+
+/* Layout: target list on the left, one target on the right */
+.mp-layout { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 0.9rem; align-items: start; }
+.mp-side {
+  position: sticky;
+  top: 0.6rem;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  padding: 0.35rem;
+  box-shadow: var(--shadow-sm);
+}
+.mp-side-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.mp-tgt {
+  display: grid;
+  grid-template-columns: 1.2rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.4rem;
+  width: 100%;
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  padding: 0.45rem 0.5rem;
+  cursor: pointer;
+}
+.mp-tgt:hover { background: var(--surface-alt); }
+.mp-tgt[aria-current="true"] { background: color-mix(in srgb, var(--running) 13%, var(--surface)); box-shadow: inset 3px 0 0 var(--running); }
+.mp-tgt-pos { color: var(--ink-muted); font-size: 0.75rem; text-align: right; }
+.mp-tgt-txt { display: flex; flex-direction: column; min-width: 0; }
+.mp-tgt-label { font-weight: 600; font-size: 0.88rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mp-tgt-sum { color: var(--ink-soft); font-size: 0.74rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mp-tgt-marks { display: flex; align-items: center; gap: 0.3rem; }
+.mp-dot { width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--queued); flex: 0 0 auto; }
+.mp-side-ord { display: flex; align-items: center; gap: 0.35rem; font-size: 0.76rem; border-top: 1px solid var(--rule); margin-top: 0.35rem; padding: 0.4rem 0.35rem 0.15rem; }
+.mp-side-ord .muted { margin-right: auto; }
+
+.mp-main {
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  padding: 0.7rem 0.9rem;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-width: 0;
+}
+.mp-thead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 1rem; }
+.mp-thead h2 { margin: 0; font-size: 1.08rem; }
+.mp-key { color: var(--ink-soft); font-size: 0.82rem; }
+.mp-fact { font-size: 0.84rem; }
+/* "filter both lists" for long (live) catalogs, with where the list comes from */
+.mp-tfilter { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 1rem; }
+.mp-tq { min-width: 14rem; flex: 0 1 24rem; }
+.mp-listinfo { font-size: 0.8rem; }
+.mp-listerr { color: var(--failed); }
+.mp-reset { margin-left: auto; align-self: center; }
+.mp-pill {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0.08rem 0.45rem;
+  border-radius: 999px;
+  border: 1px solid var(--rule-strong);
+  color: var(--ink-soft);
+}
+.mp-btn { min-width: 2rem; text-align: center; }
+
+/* Dual list */
+.mp-dual { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 0.6rem; align-items: stretch; }
+.mp-pane { display: flex; flex-direction: column; gap: 0.35rem; min-width: 0; }
+.mp-pane-head { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; }
+.mp-pane-head h3 { margin: 0; font-size: 0.8rem; font-weight: 650; color: var(--ink-soft); text-transform: uppercase; letter-spacing: 0.03em; }
+.mp-count { font-size: 0.8rem; color: var(--ink-soft); }
+.mp-cap { margin: -0.15rem 0 0; font-size: 0.76rem; color: color-mix(in srgb, var(--failed) 70%, var(--ink-soft)); }
+.mp-cap.is-allow { color: color-mix(in srgb, var(--done) 75%, var(--ink-soft)); }
+.mp-q { min-width: 0; max-width: none; flex: 0 0 auto; width: 100%; }
+.mp-notice {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-size: 0.78rem;
+  padding: 0.2rem 0.5rem;
+  border-left: 3px solid var(--queued);
+  background: color-mix(in srgb, var(--queued) 11%, var(--surface));
+  border-radius: 0 4px 4px 0;
+}
+.mp-list {
+  list-style: none;
+  margin: 0;
+  padding: 2px;
+  height: max(300px, calc(100vh - 400px));
+  overflow-y: auto;
+  border: 1px solid var(--rule-strong);
+  border-radius: 6px;
+  background: var(--surface-alt);
+  user-select: none;
+  font-size: 0.84rem;
+}
+.mp-list:focus-visible { outline: 2px solid var(--running); outline-offset: 1px; }
+.mp-item {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.18rem 0.45rem 0.18rem 0.35rem;
+  border-left: 3px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+  min-height: 1.75rem;
+}
+.mp-item:hover { background: color-mix(in srgb, var(--running) 7%, transparent); }
+/* Pending changes against the saved policy (before .is-sel so a selection still shows). */
+.mp-item.is-changed { border-left-color: var(--queued); }
+.mp-item.is-added, .mp-item.is-gain { border-left-color: var(--done); background: color-mix(in srgb, var(--done) 9%, transparent); }
+.mp-item.is-removed, .mp-item.is-loss { border-left-color: var(--failed); background: color-mix(in srgb, var(--failed) 7%, transparent); }
+.mp-item.is-sel { background: color-mix(in srgb, var(--running) 20%, var(--surface)); }
+.mp-item.is-active { box-shadow: inset 0 0 0 1px var(--running); }
+.mp-item.is-locked { opacity: 0.55; cursor: not-allowed; }
+.mp-empty { padding: 0.5rem; color: var(--ink-soft); font-size: 0.84rem; }
+.mp-rank { flex: 0 0 auto; min-width: 1.4rem; text-align: right; color: var(--ink-soft); font-size: 0.78rem; }
+.mp-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mp-badge {
+  flex: 0 0 auto;
+  font-size: 0.66rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 0.02rem 0.32rem;
+  border-radius: 3px;
+  white-space: nowrap;
+}
+.mp-badge.add { background: var(--done); color: var(--surface); }
+.mp-badge.del { background: var(--failed); color: var(--surface); }
+.mp-badge.was { color: var(--queued); border: 1px dashed var(--queued); font-weight: 600; text-transform: none; }
+/* changed on the server and in the draft (after a rebase): the draft's version is kept */
+.mp-badge.conflict { background: var(--queued); color: var(--surface); font-weight: 600; }
+.mp-tag {
+  flex: 0 0 auto;
+  font-size: 0.7rem;
+  padding: 0.02rem 0.38rem;
+  border-radius: 999px;
+  border: 1px solid var(--rule-strong);
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+.mp-tag.avoid { color: var(--queued); border-color: var(--queued); background: color-mix(in srgb, var(--queued) 12%, transparent); }
+.mp-tag.blocked { color: var(--failed); border-color: color-mix(in srgb, var(--failed) 60%, var(--rule)); }
+.mp-tag.blocked.soft { border-style: dotted; color: color-mix(in srgb, var(--failed) 75%, var(--ink-soft)); }
+.mp-tag.usable { color: var(--done); border-color: color-mix(in srgb, var(--done) 45%, var(--rule)); background: color-mix(in srgb, var(--done) 9%, transparent); }
+.mp-tag.via { color: var(--waiting); border-color: color-mix(in srgb, var(--waiting) 50%, var(--rule)); }
+.mp-tag.lock { border-style: dashed; }
+/* a provider model's live-catalog price (USD per 1M tokens in/out); " ≈" = tiered */
+.mp-tag.price { border-color: transparent; font-variant-numeric: tabular-nums; padding-inline: 0.2rem; }
+.mp-tog {
+  flex: 0 0 auto;
+  font: inherit;
+  font-size: 0.72rem;
+  padding: 0.05rem 0.45rem;
+  border-radius: 4px;
+  border: 1px solid var(--rule-strong);
+  background: var(--surface);
+  color: var(--ink-soft);
+  cursor: pointer;
+  visibility: hidden;
+}
+/* Toggles show on hover, selection or focus; a toggle that is on or changed always shows. */
+.mp-item:hover .mp-tog, .mp-item.is-sel .mp-tog, .mp-item.is-active .mp-tog, .mp-tog.is-on, .mp-tog.is-changed { visibility: visible; }
+.mp-tog:hover { color: var(--ink); border-color: var(--ink-soft); }
+.mp-pane-right .mp-tog.is-on { color: var(--queued); border-color: var(--queued); background: color-mix(in srgb, var(--queued) 14%, var(--surface)); }
+.mp-pane-left .mp-tog.is-on { color: var(--failed); border-color: var(--failed); background: color-mix(in srgb, var(--failed) 10%, var(--surface)); }
+.mp-tog.is-changed { box-shadow: 0 0 0 2px color-mix(in srgb, var(--queued) 55%, transparent); }
+/* Switched off: says "was avoid" / "was blocked" in a dashed outline, no fill. */
+.mp-tog.is-changed:not(.is-on) { border-style: dashed; border-color: var(--queued); color: var(--queued); background: transparent; }
+.mp-mid { display: flex; flex-direction: column; justify-content: center; gap: 0.4rem; }
+.mp-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+.mp-add { display: flex; gap: 0.35rem; flex: 1 1 200px; }
+.mp-add-input { min-width: 0; max-width: none; flex: 1 1 auto; }
+.mp-add-hint { font-size: 0.78rem; color: var(--ink-soft); }
+.mp-add-hint:empty { display: none; }
+.mp-add-hint.warn { color: var(--failed); font-weight: 500; }
+
+/* Settings row */
+.mp-settings { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1.4rem; font-size: 0.84rem; border-top: 1px solid var(--rule); padding-top: 0.6rem; }
+.mp-unl { display: flex; align-items: center; gap: 0.5rem; }
+.mp-note { display: flex; align-items: center; gap: 0.5rem; flex: 1 1 320px; }
+.mp-note .search-input { flex: 1 1 auto; max-width: 560px; min-width: 0; }
+.mp-chg {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--queued);
+  border: 1px dashed var(--queued);
+  border-radius: 3px;
+  padding: 0.02rem 0.32rem;
+  white-space: nowrap;
+}
+
+/* Sticky footer */
+.mp-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  margin: 0.8rem 0 1rem;
+  background: var(--surface);
+  border: 1px solid var(--rule-strong);
+  border-radius: 8px;
+  padding: 0.55rem 0.9rem;
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  font-size: 0.86rem;
+}
+.mp-foot-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.8rem; }
+.mp-pending { color: var(--ink-soft); }
+.mp-pending.is-dirty { color: var(--ink); font-weight: 650; }
+.mp-pending.is-dirty::before { content: ""; display: inline-block; width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--queued); margin-right: 0.4rem; }
+.mp-link { font: inherit; font-size: 0.82rem; background: none; border: 0; padding: 0; color: var(--running); cursor: pointer; }
+.mp-link:hover { text-decoration: underline; }
+.mp-foot-dyn { display: flex; flex-direction: column; gap: 0.35rem; }
+.mp-diff, .mp-errs { margin: 0; padding-left: 1.2rem; max-height: 9rem; overflow-y: auto; }
+.mp-diff li { font-family: var(--mono); font-size: 0.8rem; }
+.mp-status { margin: 0; padding-left: 0.6rem; border-left: 3px solid var(--running); }
+.mp-status.ok { border-left-color: var(--done); color: var(--done); }
+.mp-status.err { border-left-color: var(--failed); color: var(--failed); }
+.mp-status.warn { border-left-color: var(--queued); font-weight: 500; }
+.mp-cmd {
+  width: 100%;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  background: var(--surface-alt);
+  color: var(--ink);
+  border: 1px solid var(--rule-strong);
+  border-radius: 6px;
+  padding: 0.4rem;
+  resize: vertical;
+}
+.mp-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-left: auto; }
+.mp-host { display: flex; align-items: center; gap: 0.4rem; font-size: 0.8rem; }
+.mp-host .search-input { min-width: 0; width: 9rem; flex: 0 0 auto; }
+.mp-save { background: var(--running); border-color: var(--running); color: var(--surface); font-weight: 600; }
+.mp-save:hover { background: var(--running-alt); border-color: var(--running-alt); }
+.mp-save:disabled:hover { background: var(--running); border-color: var(--running); }
+/* Endpoints panel (above the target editor): subscription and API-key endpoint cards. */
+.mp-endpoints { margin-bottom: 0.9rem; }
+.ep-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem 0.8rem; }
+.ep-head h2 { font-size: 1.05rem; margin: 0.2rem 0; }
+.ep-note { font-size: 0.84rem; margin: 0.2rem 0 0.5rem; }
+.ep-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 0.7rem; }
+.ep-card {
+  background: var(--surface); border: 1px solid var(--rule); border-radius: 8px;
+  box-shadow: var(--shadow-sm); padding: 0.6rem 0.75rem; display: flex; flex-direction: column; gap: 0.35rem;
+}
+.ep-card h3 { margin: 0; font-size: 0.95rem; display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+.ep-facts { font-size: 0.82rem; display: flex; flex-wrap: wrap; gap: 0.15rem 0.9rem; }
+.ep-facts .muted { margin-right: 0.25rem; }
+.ep-badge { font-size: 0.7rem; border: 1px solid var(--rule-strong); border-radius: 999px; padding: 0.05rem 0.45rem; }
+.ep-badge.is-pending { border-color: var(--queued); color: var(--queued); }
+.ep-badge.is-approved { border-color: var(--running); color: var(--running); }
+.ep-badge.is-off { opacity: 0.65; }
+.ep-actions { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: auto; }
+.ep-status { font-size: 0.82rem; min-height: 1em; }
+.ep-status.is-ok { color: var(--running); }
+.ep-status.is-err { color: var(--failed); }
+/* Endpoint forms (Add endpoint panel and the key/edit/confirm forms inside a card). Controls use
+   their own .ep-input class, not .search-input: that one is the History search box (flex-basis and
+   min/max widths), and inside a column-flex label its flex-basis turned into a 240px HEIGHT. */
+.ep-form {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 0.55rem 0.7rem; align-items: end;
+}
+.ep-form label { display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; font-size: 0.78rem; color: var(--ink-soft); }
+.ep-form label.ep-check { flex-direction: row; align-items: center; gap: 0.4rem; min-height: 2rem; color: var(--ink); font-size: 0.84rem; }
+.ep-input {
+  box-sizing: border-box; display: block; width: 100%; min-width: 0; height: 2rem;
+  font: inherit; font-size: 0.84rem; padding: 0 0.55rem; line-height: 1.2;
+  background: var(--surface); color: var(--ink); border: 1px solid var(--rule-strong); border-radius: 6px;
+}
+select.ep-input { padding-right: 0.3rem; }
+.ep-input:focus-visible { outline: 2px solid var(--running); outline-offset: 1px; }
+.ep-input::placeholder { color: var(--ink-soft); opacity: 0.7; }
+.ep-form .ep-wide, .ep-form .ep-actions-row, .ep-form > .ep-status { grid-column: 1 / -1; }
+.ep-actions-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.7rem; }
+.ep-actions-row .pill-btn, .ep-confirm-row .pill-btn { height: 2rem; padding-top: 0; padding-bottom: 0; }
+.ep-hint { font-size: 0.82rem; flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
+.ep-form > .ep-status { margin: 0; }
+.ep-confirm { display: flex; flex-direction: column; gap: 0.4rem; font-size: 0.82rem; }
+.ep-card .ep-form, .ep-card .ep-confirm { margin-top: 0.35rem; }
+.ep-confirm-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.6rem; }
+.ep-confirm-row .ep-input { flex: 1 1 10rem; width: auto; }
+/* The key field: a plain text input masked by CSS (type=password would invite the browser to
+   offer saving it; autocomplete=new-password tells it not to). See docs/PROVIDERS.md. */
+.mp-key-input { -webkit-text-security: disc; }
+/* The Add endpoint panel is a card of its own, like the endpoint cards above it. */
+.ep-add {
+  margin-top: 0.9rem; padding: 0.7rem 0.85rem 0.8rem;
+  background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; box-shadow: var(--shadow-sm);
+}
+.ep-add h3 { margin: 0 0 0.55rem; font-size: 0.95rem; }
+.ep-form-add { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.ep-form-add .ep-f-preset, .ep-form-add .ep-f-wire, .ep-form-add .ep-f-name { grid-column: span 2; }
+.ep-form-add .ep-f-url { grid-column: span 4; }
+.ep-form-add .ep-f-mj { grid-column: span 2; }
+@media (max-width: 600px) {
+  .ep-form-add { grid-template-columns: minmax(0, 1fr); }
+  .ep-form-add .ep-f-preset, .ep-form-add .ep-f-wire, .ep-form-add .ep-f-name,
+  .ep-form-add .ep-f-url, .ep-form-add .ep-f-mj { grid-column: 1 / -1; }
+  .ep-form { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* While a Save is on its way the editor is frozen (edits would be lost). */
+.mp-layout.is-frozen .mp-main, .mp-layout.is-frozen .mp-side { opacity: 0.65; pointer-events: none; }
+
+/* Narrow screens: the target list becomes a tab bar above the editor. */
+@media (max-width: 900px) {
+  .mp-layout { grid-template-columns: minmax(0, 1fr); }
+  .mp-side { position: static; display: flex; align-items: center; gap: 0.4rem; }
+  .mp-side-list { flex-direction: row; overflow-x: auto; flex: 1 1 auto; position: relative; }
+  .mp-side-list li { flex: 0 0 auto; }
+  .mp-tgt { width: auto; min-width: 150px; }
+  .mp-tgt[aria-current="true"] { box-shadow: inset 0 -3px 0 var(--running); }
+  .mp-side-ord { border-top: 0; margin-top: 0; flex-direction: column; padding: 0 0.2rem; }
+  .mp-side-ord .muted { display: none; }
+}
+@media (max-width: 760px) {
+  .mp-dual { grid-template-columns: minmax(0, 1fr); }
+  .mp-mid { flex-direction: row; justify-content: center; }
+  .mp-list { height: 260px; }
+  /* The host stays reachable: the actions wrap to their own row. */
+  .mp-actions { margin-left: 0; width: 100%; }
+  .mp-diff, .mp-errs { max-height: 5rem; }
+}

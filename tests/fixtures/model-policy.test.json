@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "rev": 1,
+  "updated_at": "2026-12-09T10:00:00Z",
+  "updated_by": "cli",
+  "target_order": [
+    "claude",
+    "agy",
+    "provider:deepseek"
+  ],
+  "targets": {
+    "claude": {
+      "order": [
+        "sonnet",
+        "haiku",
+        "opus"
+      ],
+      "avoid": [
+        "opus"
+      ],
+      "blocked": [],
+      "unlisted": "allow",
+      "note": "opus only when really needed; say why"
+    },
+    "agy": {
+      "order": [
+        "gemini-4-neon-medium",
+        "gemini-4-neon-high",
+        "gemini-4-neon-low",
+        "gemini-4-hydrogen-*",
+        "gemini-4-neon-xhigh",
+        "gemini-pro-orchestrator*",
+        "claude-sonnet-5-5-*",
+        "gemini-4-carbon-*",
+        "claude-opus-5-5-*"
+      ],
+      "avoid": [
+        "gemini-4-carbon-*",
+        "claude-opus-5-5-*"
+      ],
+      "blocked": [],
+      "unlisted": "allow",
+      "note": "Neon default; Hydrogen for mechanical work; Carbon drains quota, only when really needed"
+    },
+    "provider:deepseek": {
+      "order": [
+        "deepseek-flash",
+        "deepseek-flash[1m]"
+      ],
+      "avoid": [],
+      "blocked": [
+        "deepseek-v4-pro",
+        "deepseek-v4-pro[1m]"
+      ],
+      "unlisted": "block",
+      "note": "flash only: pro is worse and pricier"
+    }
+  }
+}

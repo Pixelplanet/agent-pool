@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Fake ssh: behaves like a forced-command key whose owner is $FAKE_SSH_OWNER.
+# Logs the options it got to $FAKE_SSH_LOG; FAKE_SSH_AUTH_FAIL=1 simulates a key
+# that can't be used non-interactively (like real ssh: exit 255).
+opts=()
+while [[ $1 == -* ]]; do case $1 in -o) opts+=("$2"); shift 2;; *) opts+=("$1"); shift;; esac; done
+[[ -n "${FAKE_SSH_LOG:-}" ]] && echo "$(basename "$0") ${opts[*]}" >> "$FAKE_SSH_LOG"
+if [[ -n "${FAKE_SSH_AUTH_FAIL:-}" ]]; then
+  echo "agentpool@$1: Permission denied (publickey)." >&2; exit 255
+fi
+shift  # host
+export SSH_ORIGINAL_COMMAND="$*"
+# FAKE_SSH_RESET_BEFORE / _AFTER=FILE: the first call (FILE doesn't exist yet) drops the connection
+# before the remote command runs / after it ran (its output is lost), like "Connection reset".
+if [[ -n "${FAKE_SSH_RESET_BEFORE:-}" && ! -e "$FAKE_SSH_RESET_BEFORE" ]]; then
+  touch "$FAKE_SSH_RESET_BEFORE"; cat >/dev/null; echo "Connection reset by 10.0.0.1 port 22" >&2; exit 255
+fi
+if [[ -n "${FAKE_SSH_RESET_AFTER:-}" && ! -e "$FAKE_SSH_RESET_AFTER" ]]; then
+  touch "$FAKE_SSH_RESET_AFTER"; "$AGENT_POOL_ROOT/bin/agentctl-ssh" "${FAKE_SSH_OWNER:-laptop}" >/dev/null 2>&1
+  echo "Connection reset by 10.0.0.1 port 22" >&2; exit 255
+fi
+exec "$AGENT_POOL_ROOT/bin/agentctl-ssh" "${FAKE_SSH_OWNER:-laptop}"

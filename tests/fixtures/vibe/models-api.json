@@ -1,0 +1,7 @@
+{"object":"list","data":[
+ {"id":"mistral-5-flash","object":"model","created":1797000000,"owned_by":"mistral-ai","capabilities":{"completion_chat":true,"completion_fim":false,"function_calling":true,"fine_tuning":false,"vision":true,"classification":false},"name":"mistral-5-flash","max_context_length":262144,"aliases":["mistral-5-flash-latest"]},
+ {"id":"mistral-5-nano","object":"model","created":1797000000,"owned_by":"mistral-ai","capabilities":{"completion_chat":true,"function_calling":true},"name":"mistral-5-nano","max_context_length":131072},
+ {"id":"devstral-latest","object":"model","created":1797000000,"owned_by":"mistral-ai","capabilities":{"completion_chat":true,"function_calling":true},"name":"devstral-latest"},
+ {"id":"mistral-embed","object":"model","created":1797000000,"owned_by":"mistral-ai","capabilities":{"completion_chat":false,"function_calling":false},"name":"mistral-embed"},
+ {"id":"bad name with spaces","object":"model","capabilities":{"completion_chat":true}}
+]}

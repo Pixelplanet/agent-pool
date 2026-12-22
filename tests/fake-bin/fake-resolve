@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Fake resolver for the provider catalog fetches (PROVIDER_RESOLVE_CMD in the tests), printing like
+# `getent ahosts HOST`: the addresses in FAKE_RESOLVE_ADDR (space-separated; default a TEST-NET-3
+# address), one per line; FAKE_RESOLVE_ADDR=none prints nothing (no such host).
+set -euo pipefail
+d=${FAKE_HTTP_DIR:-${TMPDIR:-/tmp}/fake-http}; mkdir -p "$d"
+echo "$*" >> "$d/resolve.log"
+a=${FAKE_RESOLVE_ADDR:-203.0.113.7}
+[[ "$a" == none ]] && exit 2
+for x in $a; do printf '%s       STREAM %s\n' "$x" "${1:-}"; done

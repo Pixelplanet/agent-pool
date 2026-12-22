@@ -1,0 +1,419 @@
+# agent-pool server configuration (bash syntax, sourced by agentctl).
+# Copy to /etc/agent-pool/config and adjust.
+
+# --- Shared resource budget for ALL running workers ---------------------
+# Leave headroom for everything else on the server. CPUs are logical CPUs (threads), as the VMs
+# see them. Size these for YOUR server: what is left after the system and other services take
+# their share. The defaults below are only a starting point: with the default profiles, two large
+# jobs plus one small already fill 32 GB.
+# The sbx service uses RAM beyond what the VMs report (in one measurement, 18.6 GiB for two
+# large builds whose VMs showed 11.3 GiB), so leave room; the live host check below is the safety net.
+POOL_CPUS=16
+POOL_MEM_GB=32
+
+# --- Live host headroom ---------------------------------------------------
+# On top of the budget above, a queued job only starts if the host itself has
+# room right now, so a busy server (other services, builds) isn't squeezed.
+# Checked every 5 s while a job is queued; 0 disables a check.
+# RAM that must stay available (MemAvailable) after the new job's RAM, also
+# counting jobs started in the last HOST_RECENT_START_SECS that may not have
+# allocated their memory yet.
+HOST_MIN_FREE_MEM_GB=8
+HOST_RECENT_START_SECS=120
+# Optional CPU load check: the 1-minute load average + the new job's cores must stay within
+# this % of all cores. Off (0) by default: every VM has a fixed number of cores and the pool
+# budget caps their sum, which is enough unless other services on the server need protecting.
+HOST_MAX_LOAD_PCT=0
+
+# --- Size profiles: "<cpus> <memory GB>" ----------------------------------
+# review: read-only code reviews and docs (no builds). small: a crate's or package's tests.
+# medium: typical feature work with its test suite. large: heavy builds (cargo starts one
+# compiler per core, so RAM grows with cores).
+PROFILE_review="1 2"
+PROFILE_small="2 4"
+PROFILE_medium="4 8"
+PROFILE_large="6 14"
+# For very large tasks only. With the default pool (16 cpu / 32 GB), a huge job
+# plus one medium job fill the pool. It also needs 24 GB + HOST_MIN_FREE_MEM_GB of
+# real free RAM to start, so it may wait until the host is quiet.
+# A profile must fit in POOL_CPUS/POOL_MEM_GB. Set PROFILE_x="" to disable one.
+PROFILE_huge="12 24"
+DEFAULT_PROFILE=medium
+
+# --- Jobs -----------------------------------------------------------------
+# Run limit for one worker run (one start or one followup), in seconds: the default, and the
+# most a job may ask for with --timeout.
+JOB_TIMEOUT_SECS=10800
+JOB_MAX_TIMEOUT_SECS=43200
+# Reserved at the end of a run for a wrap-up turn (commit, push, write result.md); only used
+# when the run's limit is at least 4x this. 0 disables it.
+WRAPUP_SECS=600
+# Finished jobs nobody deleted are removed after this many days (agentctl gc).
+JOB_TTL_DAYS=7
+# --- Job history (dashboard & ap history) ---------------------------------
+# Lightweight sanitized stats (durations, tokens, cost, outcomes — never briefs, scripts, logs,
+# or result.md bodies) are kept in $STATE_DIR/history.jsonl after jobs are deleted (ap delete,
+# ap chain delete, agentctl gc) and pruned on `agentctl gc`.
+HISTORY_ENABLED=on
+HISTORY_MAX_DAYS=90
+HISTORY_MAX_ENTRIES=2000
+DASHBOARD_HISTORY_LIMIT=200
+# Queue order: chains and jobs that have started go first (oldest first), then the rest in
+# the order they were queued. Later jobs may start ahead of the first waiting one only if
+# that can't delay it (they end before it fits, or still fit next to it). If that job waits
+# for the server's RAM or CPU load instead (which can't be predicted), later jobs may pass
+# it only until it has waited this long; after that they must leave room for it.
+STARVATION_SECS=600
+
+# --- Paths ----------------------------------------------------------------
+STATE_DIR=/var/lib/agent-pool
+# File with CLAUDE_CODE_OAUTH_TOKEN=... (from `claude setup-token`), mode 600.
+CLAUDE_ENV_FILE=/etc/agent-pool/claude.env
+
+# How job runners are started: "auto" = as their own transient systemd user unit when a user
+# manager is available (each runner is then separate from whatever started it: the tick timer,
+# an ssh session), else a detached process. "setsid" = always a detached process (the old way;
+# use it if anything about the units misbehaves).
+RUNNER_SPAWN=auto
+
+# --- Worker sandbox -------------------------------------------------------
+# sbx agent / template. "claude" uses docker/sandbox-templates:claude-code.
+SBX_AGENT=claude
+# Optional custom template image (leave empty for the default).
+SBX_TEMPLATE=
+# Default model for workers when a job doesn't choose one (empty = Claude Code's default).
+# Aliases like opus / sonnet / haiku pick the latest of that family; full model names work too.
+WORKER_MODEL=
+# Models jobs may choose with --model (space-separated). Empty = any model name.
+# Example: WORKER_MODELS="opus sonnet haiku"
+WORKER_MODELS=
+# Default reasoning effort when a job doesn't choose one: low|medium|high|xhigh|max
+# (empty = Claude Code's default). Only applied if the worker's Claude Code supports --effort.
+WORKER_EFFORT=
+# --- Other model providers (optional) ------------------------------------------------
+# Workers run Claude Code. Without --provider they use the Claude login above. A provider (an
+# API-key endpoint) is any endpoint that speaks the Anthropic Messages API; a job picks one with
+# --provider NAME (chains: provider: NAME). Keys never enter the sandboxes: the sbx proxy holds
+# them and swaps them in for a placeholder on requests to the endpoint's host.
+#
+# Endpoints live in the provider registry ($STATE_DIR/providers.json), managed as agentpool:
+#   agentctl provider add NAME --preset openrouter|deepseek|moonshot|zai|minimax|qwen | --url U ...
+#   agentctl provider set-key NAME     (asks for the key, input hidden: test, store, allow, discover)
+#   agentctl provider list | edit | test | refresh | approve-host | rm-key | rm | migrate | export-config
+# (docs/AGENTS.md "Other model providers" and "Owner runbook: provider registry"). This root
+# config is the upper bound of the registry:
+#PROVIDER_HOSTS_ALLOWED="openrouter.ai api.deepseek.com api.moonshot.ai api.z.ai api.minimax.io dashscope-intl.aliyuncs.com"
+#                       exact host names an endpoint may use (no wildcards, no IPs). The default
+#                       is the pre-seeded vendors; api.anthropic.com is left out on purpose.
+#PROVIDER_HOSTS_DASHBOARD=approve   off | approve: a host outside the list may be approved with
+#                       `agentctl provider approve-host NAME --confirm HOST` (later also on the
+#                       dashboard); with off only this list counts (approvals stop working too).
+#PROVIDER_WIRES_ALLOWED=anthropic   the wire APIs endpoints may use (openai-chat: not built yet)
+#PROVIDER_MAX=8                     endpoints in total (registry and root-config ones)
+#PROVIDER_MAX_JOBS_CAP=4            ceiling for any endpoint's max_jobs (0 = none); it also
+#                       applies to root-config providers (an unset or 0 _MAX_JOBS gets it)
+#
+# Root-config definitions (below) are the legacy form: still read, but only for names the
+# registry does not have. `agentctl provider migrate` moves them into the registry once (keeping
+# their placeholders); after that only _MODELS (the bound) and _ENV stay here, both applied to
+# the registry endpoint of that name. For a root-config provider, `agentctl provider set-key NAME`
+# stores the key under the placeholder agentpool-provider-NAME and allows the host.
+#   _URL      the Anthropic-compatible base URL (without /v1)
+#   _MODELS   models jobs may pick (empty = any)        _DEFAULT  used when a job names none
+#   _SMALL    for Claude Code's background work and subagents (default: the job's model)
+#   _ENV      extra environment for the worker, e.g. a context window setting
+#   _PRICES   "model=in,out[,cache_write,cache_read]" in USD per million tokens, for cost
+#             figures (Claude Code only knows Claude prices); without it cost shows as unknown.
+#             The word "auto" (or an empty value, with a live catalog) takes the prices of
+#             models without an entry from the provider's live catalog. Each model a job used
+#             (main, SMALL, subagents: Claude Code's modelUsage) is priced at its own rate; a
+#             model without a price makes the cost unknown, never 0. Tiered catalog prices
+#             make it an estimate ("≈" in ap result).
+#   _MODELS_URL    a public model catalog (fetched without a key; on _URL's host or one in
+#             PROVIDER_HOSTS_ALLOWED)
+#   _MODELS_SHAPE  openrouter | anthropic ({_URL}/v1/models, paged) | openai ({_URL}/models);
+#             with either set, `agentctl provider refresh NAME`, set-key and the tick (every
+#             PROVIDER_REFRESH_H hours) fetch the catalog into the model list. With _MODELS
+#             set, catalog models outside it are shown locked.
+#   _MAX_JOBS concurrent jobs on this provider (empty = the provider default: 2, or
+#             PROVIDER_MAX_JOBS_CAP on DeepSeek's own host api.deepseek.com; 0 = the cap); more wait as
+#             "harness limit (provider:NAME: max N concurrent)". There are no cost caps in
+#             agent-pool: set a spending limit on the key at the provider.
+# Non-Claude models work through Claude Code, but Anthropic doesn't support that, results vary
+# and Anthropic-hosted tools (web search) aren't available. Good for reviews and routine work.
+#
+# DeepSeek (documented by DeepSeek; "[1m]" = 1M-token context window):
+#PROVIDER_deepseek_URL=https://api.deepseek.com/anthropic
+#PROVIDER_deepseek_MODELS="deepseek-flash deepseek-flash[1m] deepseek-v4-pro deepseek-v4-pro[1m]"   # example names: use the vendor's current ones
+#PROVIDER_deepseek_DEFAULT="deepseek-flash[1m]"
+#PROVIDER_deepseek_SMALL=deepseek-flash
+# USD per 1M tokens: input, output, cache write (= input; DeepSeek bills no extra), cache hit.
+# Example rates from api-docs.deepseek.com/quick_start/pricing (standard/peak; they change: check
+# the vendor's page before relying on them).
+#PROVIDER_deepseek_PRICES="deepseek-flash=0.3,1.2,0.3,0.006 deepseek-flash[1m]=0.3,1.2,0.3,0.006 deepseek-v4-pro=1.32,3.96,1.32,0.044 deepseek-v4-pro[1m]=1.32,3.96,1.32,0.044"
+#
+# OpenRouter (one key, many models; only Anthropic's own models are guaranteed to work with
+# Claude Code, others are best effort; model ids as OpenRouter lists them). Its public catalog
+# fills the model list (every model with the Anthropic Messages endpoint and tool use, about
+# 300) and the prices. Setup (docs/AGENTS.md "Other model providers"): uncomment, then as root
+#   sudo -iu agentpool agentctl provider set-key openrouter    (the key: input hidden)
+# set a spending limit on that key at openrouter.ai, then allow models for provider:openrouter on
+# the dashboard's Models page and Save (from then on, models the policy doesn't list are blocked;
+# before, any OpenRouter model id is accepted). Do NOT store the built-in sbx "openrouter" service
+# secret (sbx secret set openrouter): the proxy would hand that key to every sandbox.
+#PROVIDER_openrouter_URL=https://openrouter.ai/api
+#PROVIDER_openrouter_MODELS=""
+#PROVIDER_openrouter_DEFAULT=anthropic/claude-sonnet-5.5
+#PROVIDER_openrouter_SMALL=anthropic/claude-haiku-5.5
+#PROVIDER_openrouter_MODELS_URL=https://openrouter.ai/api/v1/models?supported_parameters=tools
+#PROVIDER_openrouter_MODELS_SHAPE=openrouter
+#PROVIDER_openrouter_PRICES=auto
+#PROVIDER_openrouter_MAX_JOBS=2
+#
+# Live catalogs: refetched by the tick when older than this many hours (0 = only by hand).
+#PROVIDER_REFRESH_H=24
+
+# --- Antigravity harness (optional) ----------------------------------------
+# Run Google Antigravity CLI (`agy`) workers with `--harness agy` (chains: `harness: agy`).
+# Disabled by default. See kits/antigravity-mixin/README.md (you build the kit yourself; there is no prebuilt image).
+#
+# AGY_AUTH=login   Subscription OAuth via host credential proxy (needs a v3 kit/mixin that
+#                  declares the `antigravity` OAuth capability, e.g. kits/antigravity-mixin).
+#                  Complete the one-time URL+code sign-in in a scratch sandbox, then allow hosts:
+#                    sudo -iu agentpool agentctl agy allow-hosts
+# AGY_AUTH=apikey  Pay-per-token Gemini Developer API (`modelProvider: gemini`):
+#                    sudo -iu agentpool agentctl agy set-key
+#
+AGY_ENABLED=off
+AGY_AUTH=login
+AGY_API_KEY_MODE=service
+AGY_SBX_AGENT="sbx/antigravity:latest"
+AGY_SBX_TEMPLATE=
+# A kit directory (sbx builds it, incl. the agy binary), e.g. /opt/agent-pool/kits/antigravity-mixin
+AGY_SBX_KIT=
+# Who builds a kit directory: host (Docker Buildx, needs docker access) or sandbox (a builder
+# sandbox; use this when the pool user is not in the docker group). Empty = sbx decides.
+SBX_KIT_BUILDER=
+AGY_KIT_ARGS=
+AGY_MODELS=
+AGY_DEFAULT_MODEL=
+AGY_DEFAULT_EFFORT=
+AGY_MODE=accept-edits
+AGY_PRICES=
+AGY_MAX_JOBS=0
+AGY_ENV=
+# agy jobs refresh the cached list of agy's models ($STATE_DIR/agy-models.json, shown by
+# `ap models` and the dashboard; it allows nothing) when it is older than this. 0 = never.
+AGY_MODELS_CACHE_HOURS=24
+
+# --- Codex harness (optional; ChatGPT subscription) ---------------------------
+# Run OpenAI Codex CLI workers with `--harness codex` (chains: `harness: codex`), on the sbx
+# built-in `codex` agent and the host-side ChatGPT login. The VM only sees sentinels; the sbx
+# proxy adds the login. Disabled by default. Runbook: `agentctl codex login-help`, docs/AGENTS.md
+# "Codex harness", docs/PROVIDERS.md. One-time setup:
+#   ssh -t -L PORT:127.0.0.1:PORT <server> 'sudo -iu agentpool sbx secret set openai --oauth'
+#   (PORT = the localhost callback port in the login URL sbx prints; add -f to redo a login)
+#   sudo -iu agentpool agentctl codex status --smoke     (must say "login: ok (oauth)")
+#   then CODEX_ENABLED=on here.
+# NEVER store an OpenAI API key (`sbx secret set openai` without --oauth): it wins over the login
+# and every codex job would bill the API account instead of the plan. `codex status` warns if one
+# is stored. Never put OPENAI_*, CODEX_API_KEY or CODEX_HOME into CODEX_ENV (refused).
+# Reach of the login: the login is global in the sbx proxy, but sbx injects it only
+# into sandboxes of the `codex` agent; claude and shell VMs get no OpenAI credential (observed;
+# re-check after sbx upgrades). Codex jobs spend the ChatGPT plan unattended; CODEX_MAX_JOBS limits how many at once,
+# and a run that hits the plan's usage limit holds new codex starts until the reset time codex
+# names (at most 5 hours: the message comes from the VM), else for 30 minutes; a rejected login
+# holds them for 30 minutes (lifted by a passing `agentctl codex status --smoke` or by
+# `agentctl codex hold clear`).
+CODEX_ENABLED=off
+# The built-in agent, or a kit ref such as sbx/codex:<ver> (pin a version with CODEX_KIT_ARGS).
+CODEX_SBX_AGENT=codex
+CODEX_SBX_TEMPLATE=
+CODEX_SBX_KIT=
+# Words passed as --kit-arg, e.g. "codex.version=0.177.3"
+CODEX_KIT_ARGS=
+# Root upper bound for --model (empty = any name; the live list is shown by `ap models`).
+CODEX_MODELS=
+# Empty = codex's own default (gpt-6.2-sol with codex-cli 0.175.0).
+CODEX_DEFAULT_MODEL=
+# Passed as -c model_reasoning_effort=... (must be one of CODEX_EFFORTS; codex itself accepts any
+# string, so agentctl checks it). An effort the model doesn't list (cached `codex debug models`)
+# is refused at start; at run time the model's own default level is used instead.
+CODEX_DEFAULT_EFFORT=
+CODEX_EFFORTS="low medium high xhigh max ultra"
+# One subscription shared by all codex jobs; 0 = unlimited.
+CODEX_MAX_JOBS=1
+# Normally empty (subscription: no cost). Same format as AGY_PRICES.
+CODEX_PRICES=
+# Extra VAR=VALUE words for the codex VM; any OPENAI_*, CODEX_API_KEY or CODEX_HOME word is
+# refused (they would bypass the ChatGPT login).
+CODEX_ENV=
+# codex jobs refresh the cached list of codex's models ($STATE_DIR/codex-models.json, shown by
+# `ap models` and the dashboard; it allows nothing) when it is older than this. 0 = never.
+CODEX_MODELS_CACHE_HOURS=24
+# Hosts of the ChatGPT login: `agentctl codex status` checks custom secrets against them, and
+# `agentctl codex allow-hosts` (a repair tool; the built-in agent brings its own allow rule) allows them.
+CODEX_LOGIN_HOSTS=(api.openai.com openai.com auth.openai.com chatgpt.com '*.chatgpt.com' files.openai.com '*.oaiusercontent.com')
+
+# --- Mistral Vibe harness (optional; `ap start --harness vibe`; docs/AGENTS.md "Mistral Vibe harness") ---
+# Jobs run Mistral's coding agent `vibe` (3.x, programmatic mode) in a sandbox made from Docker's Vibe kit
+# and the vibe-image template. It uses a Vibe API key, the one the Mistral subscription gives:
+# open https://chat.mistral.ai/code/extensions, click "Advanced", click the button that generates a Vibe API
+# key, copy it once. It lives only in the sbx proxy, as the global service secret `mistral`
+# (as the agentpool user, once; nothing lands in a file or the shell history):
+#   read -rsp "Vibe key: " K; echo; [ -n "$K" ] && printf '%s' "$K" | sbx secret set mistral; unset K
+# The VM only ever sees MISTRAL_API_KEY=proxy-managed. NEVER put a key in this file or in VIBE_ENV
+# (any *_API_KEY, MISTRAL_* or VIBE_HOME word in VIBE_ENV is refused). Then VIBE_ENABLED=on and
+#   sudo -iu agentpool agentctl vibe status --smoke     # one-turn check in a throwaway VM
+# Rotate: generate a new key on the same page and run the same line with `sbx secret set -f mistral`. `agentctl vibe key-help` has all this.
+VIBE_ENABLED=off
+# The KIT supplies the credential wiring (MISTRAL_API_KEY=proxy-managed, the proxy's key injection) and the
+# network policy for api.mistral.ai: without it the VM cannot reach Mistral (403). It is a vibe 2.25.5 kit;
+# the vibe it ships is replaced by VIBE_VERSION below. Bump: docs/AGENTS.md "Mistral Vibe harness".
+VIBE_SBX_KIT=docker.io/sbx/vibe:2.25.5
+# The IMAGE the VM is made from (sbx create -t): docker.io/sbx/vibe-image is DISCONTINUED (frozen at its
+# 20261216 build, vibe 3.2.4, gets no updates), so it is pinned by digest. Empty = the kit's own image (vibe
+# 2.25.5), which VIBE_VERSION then replaces. If the template disappears from the registry, set this empty.
+VIBE_SBX_TEMPLATE=docker.io/sbx/vibe-image@sha256:26ffb93ad37d054c0171e2ebacf1e1c6c9cad96c4084bb86d882642577313128
+# The Vibe release the jobs run. At provision and at the start of every run (a followup too), when the VM's
+# `vibe --version` differs, agentctl runs
+# `uv tool install --force mistral-vibe==$VIBE_VERSION` as the agent user (needs PyPI; a few seconds to a
+# minute; the job fails with a clear error if it cannot). x.y.z only. Empty = use what the image has.
+# To bump: set the new release, `agentctl vibe status --smoke`, re-capture tests/fixtures/vibe (its README).
+VIBE_VERSION=3.2.7
+# Extra `--kit-arg` words (key=value) for `sbx create` (the published kit takes none but `agent`).
+VIBE_KIT_ARGS=
+# --effort for vibe jobs = Vibe's --thinking level (a new session only; a resumed one keeps its own). These
+# are the words a job may use; whether the model takes one is the model's (the API says so); the default
+# applies when a job names none (empty = the model's own).
+VIBE_EFFORTS="low high max"
+VIBE_DEFAULT_EFFORT=
+# 0 = no cap of its own (an API key is not a shared subscription); N = at most N vibe jobs at once.
+VIBE_MAX_JOBS=0
+# The models a job may name (--model). The first run of a job refreshes the cached live list
+# ($STATE_DIR/vibe-models.json, shown by `ap models`; it allows nothing) when older than VIBE_MODELS_CACHE_HOURS.
+VIBE_MODELS="mistral-5-flash mistral-5-nano"
+VIBE_DEFAULT_MODEL=mistral-5-flash
+VIBE_MODELS_CACHE_HOURS=24
+# Per-model prices, USD per 1M tokens: model=in,out,cache_write,cache_read (the same order as the
+# PROVIDER_<n>_PRICES). They price the job cost AND go into the per-run Vibe config.toml. Placeholder
+# numbers: set the real ones from Mistral's price list. A model without a price shows no cost.
+VIBE_PRICES="mistral-5-flash=0.21,0.6,0,0.025 mistral-5-nano=0.105,0.3,0,0.0125"
+# Optional Vibe-side limits: --max-turns per run, --max-price (USD) per run's session (a resumed session's
+# earlier spend counts). Hitting one fails the job with vibe_limit.
+VIBE_MAX_TURNS=
+VIBE_MAX_PRICE=
+# Extra VAR=VALUE words for the VM (never a key, see above).
+VIBE_ENV=
+
+# --- Model policy (optional; docs/AGENTS.md "Model and effort") -----------------------
+# The admin's rules per harness/provider: an order (the first allowed, not-avoid model is the
+# default), "avoid" (runs only when named, with a warning) and "blocked". Kept in
+# $STATE_DIR/model-policy.json, written only by agentctl:
+#   sudo -iu agentpool agentctl models init        (installs the neutral starter config/model-policy.example.json;
+#                                                   `models init --from FILE` starts from your own)
+#   sudo -iu agentpool agentctl models set --stdin --base-rev N < policy.json
+#   sudo -iu agentpool agentctl models rollback REV | models log
+# Agents read it with `ap models`. The allowlists above stay the upper bound: the policy can only
+# reorder or narrow them. No policy file = only the allowlists apply. off = ignore the file.
+MODEL_POLICY=on
+# Pins the policy can never undo (space separated TARGET:ENTRY, TARGET = claude, agy, codex or
+# provider:NAME; an entry may end in one '*'), e.g.
+#MODEL_PINNED_AVOID="claude:opus agy:gemini-4-carbon-*"
+#MODEL_PINNED_BLOCK="provider:deepseek:deepseek-v4-pro*"
+MODEL_PINNED_AVOID=
+MODEL_PINNED_BLOCK=
+# Dashboard Save button (opt-in): on = the dashboard may write ONE file, a policy change request,
+# into APDASH_INBOX; `agentctl models apply-inbox` (a systemd path unit) applies it like
+# `models set` and writes the outcome to APDASH_RESULT (mode 0640, group apdash).
+APDASH_WRITE=off
+APDASH_INBOX=/var/lib/agent-pool-dash-inbox/policy-request.json
+APDASH_RESULT=/var/lib/agent-pool-dash/policy-result.json
+# Dashboard Endpoints panel (opt-in, docs/PROVIDERS.md): on = the Models page may also
+# send endpoint requests (add/edit/set-key/test/refresh/rm-key/rm/approve-host, a key included)
+# to PUT /api/provider; nginx writes the body into the tmpfs inbox APDASH_SECRETS_INBOX and
+# `agentctl provider apply-inbox` (a systemd path unit, install.sh enables it only with this on)
+# applies it through the same provider_apply as the CLI and writes APDASH_SECRETS_RESULT. It
+# still needs APDASH_WRITE=on here and in the stack, and everything stays bounded by
+# PROVIDER_HOSTS_ALLOWED / PROVIDER_HOSTS_DASHBOARD / PROVIDER_WIRES_ALLOWED above. Off (the
+# default) refuses every such request, however it arrives. Turning it on: docs/DASHBOARD.md
+# ("Endpoint requests from the dashboard") and docs/AGENTS.md (owner runbook).
+APDASH_SECRETS=off
+APDASH_SECRETS_INBOX=/run/agent-pool-dash-secrets/request.json
+APDASH_SECRETS_RESULT=/var/lib/agent-pool-dash/provider-result.json
+
+# A run that ends because the server went down (its runner died, e.g. a reboot) continues by
+# itself: as a fresh followup in its sandbox, at most AUTO_RESUME_MAX times per job; chain
+# steps waiting on it carry on. Failed and timed-out runs are not resumed automatically
+# (ap chain resume ID does that). off = never.
+AUTO_RESUME=on
+AUTO_RESUME_MAX=2
+
+# Dashboard disk figures: where sbx keeps the sandbox VMs (default ~/.local/state/sandboxes of
+# the pool user), and below what share of free disk the dashboard warns.
+#SBX_STATE_DIR=/home/agentpool/.local/state/sandboxes
+DISK_WARN_FREE_PCT=15
+
+# Chain-finished notifications: the server POSTs a short summary (state per step, findings,
+# cost) to this URL once per chain, e.g. https://ntfy.sh/<your-secret-topic> for your phone.
+NOTIFY_URL=
+
+# Artifacts (ap start --artifacts / chain key artifacts:): files a job keeps on the server after
+# each run, e.g. a dev build. A run's files over this size are not kept.
+ARTIFACTS_MAX_MB=2048
+
+# Commit guard in every worker VM (pre-commit and pre-push hooks): refuses new files over
+# WORKER_MAX_FILE_MB and commits/pushes adding over WORKER_MAX_COMMIT_MB, so generated data
+# can't end up in pushed history by accident. A job lifts it with --allow-large-files
+# (chains: allow_large_files: true).
+WORKER_MAX_FILE_MB=5
+WORKER_MAX_COMMIT_MB=20
+
+# Compile cache for Rust (sccache): workers' cargo builds share compiled crates through a Redis
+# cache in RAM on this host, so a crate compiled by one job is reused by all later ones. Linking
+# and test binaries are still built every time: expect roughly half the cold build time for a
+# real workspace (42 s -> 4 s for a small dependency-heavy project). Jobs need nothing for it;
+# results are keyed by compiler, sources and flags, so one cache for all repos is correct, and
+# a different Rust version just misses (pin it per project with rust-toolchain.toml). With the
+# cache on, builds run with CARGO_INCREMENTAL=0, since incremental builds bypass it. Run
+# install.sh after turning it on: it starts the Redis container (deploy/cache) and allows it
+# for the sandboxes.
+# The cache gets its own Docker network and a fixed address in it (SCCACHE_ADDR, inside
+# SCCACHE_SUBNET); it publishes no port.
+# Keep it out of 172.17.0.0/16 (docker0), where sandbox VMs can get their own addresses.
+# Each run checks from inside the VM that the cache answers; if not, it builds without it.
+# Compile cache for Rust (sccache) and C/C++ (WORKER_CCACHE): workers share compiled objects
+# through Redis in RAM on this host. WORKER_CCACHE sets CC="sccache gcc", CXX="sccache g++",
+# CMAKE_C_COMPILER_LAUNCHER=sccache, CMAKE_CXX_COMPILER_LAUNCHER=sccache.
+WORKER_SCCACHE=off
+WORKER_CCACHE=off
+SCCACHE_MEM_GB=4
+SCCACHE_ADDR=198.18.77.2:6379
+SCCACHE_SUBNET=198.18.77.0/29
+
+# Shared read-through HTTP package cache (npm / PyPI) for fresh VMs on the cache network.
+WORKER_PKG_CACHE=off
+PKG_CACHE_ADDR=198.18.77.3:3128
+PKG_CACHE_MAX_GB=10
+
+# Stalled-worker watchdog (agentctl tick): flags running workers with idle logs and near-zero CPU.
+# STALL_WARN_SECS=0 disables; STALL_ACTION=warn|stop (stop acts after 2 * STALL_WARN_SECS).
+STALL_WARN_SECS=1200
+STALL_MAX_CPU_PCT=5
+STALL_ACTION=warn
+
+# Hosts sandboxes may reach on top of sbx's "balanced" preset (package registries, GitHub, AI
+# APIs). install.sh adds an allow rule for each (exact hosts, or *.example.com wildcards).
+# Example: Windows builds from Linux workers (cargo-xwin's MSVC download, Inno Setup, Wine):
+#SANDBOX_ALLOW_HOSTS="download.visualstudio.microsoft.com aka.ms jrsoftware.org files.jrsoftware.org dl.winehq.org"
+SANDBOX_ALLOW_HOSTS=""
+
+# Packages every worker VM gets before the agent starts (skipped if already installed,
+# apt retried on mirror hiccups). Empty = none. Covers C/Rust/native builds out of the box;
+# "time" gives workers /usr/bin/time -v for measuring a command's peak memory.
+WORKER_APT_PACKAGES="build-essential pkg-config ca-certificates time"
+
+# E-mail the agents' commits are made with (the author name is always "agent-pool"). Use an address
+# you control or a placeholder that is not linked to a real account; GitHub's no-reply
+# addresses are linked to the account of that name, so don't use one you don't own.
+#WORKER_GIT_EMAIL="agent-pool@localhost"

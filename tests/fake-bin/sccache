@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Fake sccache for tests: logs its calls and the cache it was told to use; --show-stats prints
+# the JSON layout sccache uses (cache_hits / cache_misses counts per language).
+echo "sccache $* endpoint=${SCCACHE_REDIS_ENDPOINT:-none} password=${SCCACHE_REDIS_PASSWORD:+set}" >> "${SB_HOME:-/tmp}/sccache.log"
+case "$*" in
+  *--show-stats*) echo '{"stats":{"compile_requests":9,"cache_hits":{"counts":{"Rust":7}},"cache_misses":{"counts":{"Rust":2}}}}';;
+esac
+exit 0

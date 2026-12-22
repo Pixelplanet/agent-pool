@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Fake `systemd-run --user` for tests: starts the command detached in its own session, records
+# the unit, honours --setenv and --property=StandardOutput/StandardError=append:FILE.
+set -euo pipefail
+unit="" out=/dev/null envs=()
+while (($#)); do case $1 in
+  --user|--quiet|--collect) shift;;
+  --unit=*) unit=${1#--unit=}; shift;;
+  --description=*) shift;;
+  --property=StandardOutput=append:*) out=${1#--property=StandardOutput=append:}; shift;;
+  --property=*) shift;;
+  --setenv=*) envs+=("${1#--setenv=}"); shift;;
+  --) shift; break;;
+  *) break;;
+esac; done
+[[ -n "${FAKE_SYSTEMD_FAIL:-}" ]] && { echo "Failed to connect to bus" >&2; exit 1; }
+# Like a real transient unit, the command does NOT inherit the caller's environment: only the
+# --setenv values plus a basic PATH/HOME. The FAKE_*/GIT_CONFIG_* variables stand in for what
+# the server's own config and files provide; nothing else is passed.
+keep=(PATH="$(dirname "$(command -v jq)"):/usr/local/bin:/usr/bin:/bin" HOME="${HOME:-/root}")
+for v in FAKE_SBX_DIR FAKE_REMOTES GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+  [[ -n "${!v:-}" ]] && keep+=("$v=${!v}")
+done
+setsid nohup env -i "${keep[@]}" "${envs[@]}" "$@" >>"$out" 2>&1 </dev/null &
+echo "$unit $!" >> "${FAKE_SYSTEMD_UNITS:?}"

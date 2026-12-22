@@ -1,0 +1,32 @@
+{
+  "outcome": "infrastructure_failure",
+  "stop_reason": null,
+  "error": {
+    "message": "API error occurred: Status 429. Body: {\"message\": \"Rate limit exceeded\", \"type\": \"rate_limited\"}",
+    "code": "rate_limit"
+  },
+  "session_id": "6b132849-7b0f-78c7-8d93-fd1132e1a2e0",
+  "usage": {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cached_input_tokens": 0,
+    "total_tokens": 0
+  },
+  "cost_usd": 0.0,
+  "steps": 1,
+  "config": {
+    "active_model": "mistral-5-flash"
+  },
+  "schema_version": 1,
+  "vibe_version": "3.2.7",
+  "journal_dir": "session",
+  "started_at": "2026-12-19T08:47:53.637584Z",
+  "ended_at": "2026-12-19T08:48:00.333883Z",
+  "limits": {
+    "max_turns": null,
+    "max_price": null,
+    "max_tokens": null,
+    "time_limit_s": null
+  },
+  "exit_code": 2
+}

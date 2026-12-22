@@ -1,0 +1,23 @@
+# Rendered at container start by the image's entrypoint (envsubst, only APDASH_* variables,
+# see NGINX_ENVSUBST_FILTER in compose.yml) into /tmp/apdash.conf; included by conf/default.conf.
+# compose.yml always defines both variables (empty when not set in the stack).
+
+# Save is on only when the stack sets APDASH_WRITE=on.
+map "${APDASH_WRITE}" $apdash_write_on {
+    default 0;
+    on 1;
+}
+
+# Is an owner login configured? Empty, or left unrendered, counts as not configured.
+map "${APDASH_OWNER_LOGIN}" $apdash_owner_set {
+    default 1;
+    "" 0;
+    "~^\$\{" 0;
+}
+
+# Does the request carry the owner's Tailscale login? Only meaningful when $apdash_owner_set
+# is 1; both are checked together in default.conf.
+map $http_tailscale_user_login $apdash_login_ok {
+    default 0;
+    "${APDASH_OWNER_LOGIN}" 1;
+}

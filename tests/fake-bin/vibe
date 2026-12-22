@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+# Fake Mistral Vibe CLI for tests, modelled on mistral-vibe 3.2.x: it replays output captured from the real
+# thing (tests/fixtures/vibe, see its README). Programmatic mode only:
+#   vibe -p --output streaming --trust --workdir DIR --agent NAME --time-limit N --output-dir DIR
+#        [--model M] [--thinking L] [--resume SID | --session-id UUID] [--max-turns N] [--max-price P] [--max-tokens N]   prompt on stdin
+#   vibe --version                      prints "vibe X.Y.Z" (the version file $HOME/.vibe-version, written by the fake
+#                                       `uv tool install`; 3.2.4 = the image template's build when there is none)
+# Like 3.2.7 it rejects --legacy-harness (gone in 3.x), and --model / --thinking on a resume.
+# Each invocation is appended to $SB_HOME/vibe-args (and $FAKE_DIR/vibe-args if set); the latest prompt is in
+# vibe-stdin (all prompts: vibe-prompts.log); the config.toml and AGENTS.md it found in $VIBE_HOME are copied
+# to vibe-config.toml / vibe-agents.md; the MISTRAL_API_KEY it saw is appended to vibe-env.
+# Env: FAKE_VIBE_FAIL=auth|rate|limit|lastmsg|crash|leak (as captured: exit 1 / 2 / 3, stderr and export.json),
+#      FAKE_VIBE_RESUME_FAIL=1, FAKE_VIBE_DIRTY=1 (an uncommitted file is left in the repo), FAKE_VIBE_RC=N (the exit
+#      code of the failures), FAKE_VIBE_NOEXPORT=1 (no export.json and no deadline handling, as after a SIGKILL),
+#      FAKE_VIBE_CLASS=invalid_api_key|rate_limit|turn_limit|token_limit|price_limit|length|refusal|mystery (a failure that
+#      only the export names: error code / outcome in export.json, neutral text on stderr, a plain exit 1; refusal and
+#      mystery (an unknown outcome) end with exit 3; with FAKE_VIBE_NOEXPORT=1 there is no export and FAKE_VIBE_STDERR=TEXT
+#      is the stderr, to test the text fallback; FAKE_VIBE_RC=N sets the exit code), FAKE_VIBE_EXPORT_COST=N and FAKE_VIBE_EXPORT_MODEL=M (the export claims that cost / model,
+#      as a VM whose config was edited would), FAKE_VIBE_NOEXPORT_WRAPUP=1 (no export for a wrap-up turn only),
+#      FAKE_VIBE_NOSTATS_WRAPUP=1 / FAKE_VIBE_NOSTATS_MAIN=1 (session totals unreadable when the host looks
+#      after the wrap-up / main turn; NOSTATS_MAIN's are readable again at the next turn's start),
+#      FAKE_VIBE_EXIT=N (die with exit N before anything runs: no stream, no export, no session log),
+#      FAKE_VIBE_BADEXPORT=1 (an export.json that is not valid JSON), FAKE_VIBE_SUBAGENTS=1 (the export lists two
+#      subagents, whose usage and cost the root's own figures do not include, as in 3.x), FAKE_VIBE_HONOR_SESSION_ID=1 (use the id of --session-id, as Vibe does), FAKE_VIBE_HUGEERROR=1 (an
+#      export whose error message is 300 KB).
+#      Prompt keywords: SLEEP=N (after the user entry and the session log), NORESULT.
+# Exports: the fixture's, with this run's session id, vibe version and model (the session's own on a resume) and
+# the cost from the prices in the config. The session log keeps running token totals (token_usage), as Vibe's does.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+FIX="$HERE/../fixtures/vibe"
+LOGD=${SB_HOME:-$HOME}
+mkdir -p "$LOGD"
+VERF="$LOGD/.vibe-version"; ver=$(cat "$VERF" 2>/dev/null || echo 3.2.4)
+if [[ "${1:-}" == --version || "${1:-}" == -v ]]; then echo "vibe $ver"; exit 0; fi
+printf '%s\n' "$*" >> "$LOGD/vibe-args"
+[[ -z "${FAKE_DIR:-}" ]] || printf '%s\n' "$*" >> "$FAKE_DIR/vibe-args"
+printf 'MISTRAL_API_KEY=%s\n' "${MISTRAL_API_KEY-<unset>}" >> "$LOGD/vibe-env"
+printf 'NPM=%s PIP=%s RUSTC_WRAPPER=%s\n' "${NPM_CONFIG_REGISTRY-}" "${PIP_INDEX_URL-}" "${RUSTC_WRAPPER-}" >> "$LOGD/vibe-cacheenv"
+
+case $ver in 2.*) case " $* " in *" --output-dir "*|*" --time-limit "*|*" --session-id "*) echo "error: unexpected argument found (vibe $ver has no 3.x flags)" >&2; exit 2;; esac;; esac
+prog=false workdir=. resume="" newsid="" agent="" trust=false out="" outdir="" model_arg="" think="" tlimit=""
+while (($#)); do case $1 in
+  -p) prog=true; shift;;
+  --output) out=$2; shift 2;;
+  --trust) trust=true; shift;;
+  --workdir) workdir=$2; shift 2;;
+  --agent) agent=$2; shift 2;;
+  --resume) resume=$2; shift 2;;
+  --session-id) newsid=$2; shift 2;;
+  --model) model_arg=$2; shift 2;;
+  --thinking) think=$2; shift 2;;
+  --output-dir) outdir=$2; shift 2;;
+  --time-limit) tlimit=$2; shift 2;;
+  --max-turns|--max-price|--max-tokens) shift 2;;
+  *) echo "error: unexpected argument '$1' found" >&2; exit 2;;
+esac; done
+$prog && [[ "$out" == streaming ]] || { echo "fake vibe: only -p --output streaming is modelled" >&2; exit 2; }
+# FAKE_VIBE_EXIT=N: die like an exec failure (127 = not found) before anything runs: no stream, no export,
+# no session log.
+[[ -z "${FAKE_VIBE_EXIT:-}" ]] || { echo "sh: 1: vibe: not found" >&2; exit "$FAKE_VIBE_EXIT"; }
+prompt=$(cat)
+[[ -n "$prompt" ]] || { echo "Error: No prompt provided for programmatic mode" >&2; exit 1; }
+printf '%s' "$prompt" > "$LOGD/vibe-stdin"
+VH=${VIBE_HOME:-$HOME/.vibe}
+cfgmodel=$(sed -n 's/^active_model = "\(.*\)"$/\1/p' "$VH/config.toml" 2>/dev/null | head -1) || cfgmodel=""
+{ echo "=== vibe model=${model_arg:-${cfgmodel:-none}} resume=${resume:-none} agent=$agent thinking=${think:-none}"; printf '%s\n' "$prompt"; } >> "$LOGD/vibe-prompts.log"
+[[ ! -f "$VH/config.toml" ]] || cp "$VH/config.toml" "$LOGD/vibe-config.toml"
+[[ ! -f "$VH/AGENTS.md" ]] || cp "$VH/AGENTS.md" "$LOGD/vibe-agents.md"
+cd "$workdir"
+
+noexport=${FAKE_VIBE_NOEXPORT:-}
+[[ -z "${FAKE_VIBE_NOEXPORT_WRAPUP:-}" || "$prompt" != "(agent-pool) The run ended with uncommitted changes"* ]] || noexport=1
+# The export of this run: FIXTURE SESSION MODEL [USAGE_JSON]; cost recomputed from the config's prices when usage is given.
+write_export() {
+  [[ -n "$outdir" && -z "$noexport" ]] || return 0
+  local fx=$1 s=$2 m=$3 u=${4:-} cost=""
+  mkdir -p "$outdir"
+  if [[ -n "${FAKE_VIBE_BADEXPORT:-}" ]]; then echo '{"outcome": "finished", "usage": {"input_tokens": ' > "$outdir/export.json"; return 0; fi   # half-written
+  if [[ -n "$u" ]]; then
+    cost=$(awk -v m="$m" -v u="$u" 'BEGIN {split(u, a, " ")}
+      $0 == "name = \"" m "\"" {f=1; next} /^\[\[models\]\]/ {f=0}
+      f && /^input_price = / {ip=$3} f && /^output_price = / {op=$3} f && /^cached_input_price = / {cp=$3}
+      END {if (cp == "") cp = ip; printf "%.7f", ((a[1]-a[3])*ip + a[3]*cp + a[2]*op) / 1000000}' "$VH/config.toml" 2>/dev/null) || cost=""
+  fi
+  jq --arg s "$s" --arg v "$ver" --arg m "$m" --arg u "$u" --arg c "$cost" '
+    (if $s == "" then . else .session_id = $s end) | .vibe_version = $v
+    | (if .config == null then . else .config = {active_model: $m} end)
+    | (if $u == "" then . else ($u | split(" ") | map(tonumber)) as $x | .usage = {input_tokens: $x[0], output_tokens: $x[1], cached_input_tokens: $x[2], total_tokens: ($x[0] + $x[1])} | .cost_usd = ($c | tonumber) end)' \
+    "$FIX/$fx" > "$outdir/export.json"
+  if [[ -n "${FAKE_VIBE_EXPORT_COST:-}" ]]; then
+    jq --argjson c "$FAKE_VIBE_EXPORT_COST" '.cost_usd = $c' "$outdir/export.json" > "$outdir/export.tmp" && mv "$outdir/export.tmp" "$outdir/export.json"
+  fi
+  if [[ -n "${FAKE_VIBE_EXPORT_MODEL:-}" ]]; then
+    jq --arg m "$FAKE_VIBE_EXPORT_MODEL" '.config.active_model = $m' "$outdir/export.json" > "$outdir/export.tmp" && mv "$outdir/export.tmp" "$outdir/export.json"
+  fi
+  if [[ -n "${FAKE_VIBE_SUBAGENTS:-}" ]]; then
+    jq '.subagents = [range(2) as $i | {session_id: "sub\($i)", parent_session_id: .session_id, root_session_id: .session_id, agent_name: "explore", status: "closed",
+         usage: {input_tokens: 1000, output_tokens: 20, cached_input_tokens: 400, total_tokens: 1020}, cost_usd: 0.001, steps: 1, journal_dir: null}]' "$outdir/export.json" > "$outdir/export.tmp" \
+      && mv "$outdir/export.tmp" "$outdir/export.json"
+  fi
+  if [[ -n "${FAKE_VIBE_HUGEERROR:-}" ]]; then
+    jq --arg m "$(head -c 300000 /dev/zero | tr '\0' x)" '.error = {code: "backend_error", message: $m}' "$outdir/export.json" > "$outdir/export.tmp" \
+      && mv "$outdir/export.tmp" "$outdir/export.json"
+  fi
+}
+
+if [[ -z "${MISTRAL_API_KEY+x}" || -z "${MISTRAL_API_KEY:-}" ]]; then write_export export-nokey.json "" ""; cat "$FIX/stderr-nokey.txt" >&2; exit 1; fi
+if [[ -n "$resume" && ( -n "$model_arg" || -n "$think" ) ]]; then
+  if [[ -n "$model_arg" ]]; then cat "$FIX/stderr-model-on-resume.txt" >&2; else echo "Error: --thinking only applies to a new session" >&2; fi
+  exit 1
+fi
+if [[ -n "$resume" && -n "${FAKE_VIBE_RESUME_FAIL:-}" ]]; then
+  write_export export-nosession.json "" ""
+  sed "s/00000000-0000-4000-8000-000000000000/$resume/" "$FIX/stderr-nosession.txt" >&2; exit 1
+fi
+if [[ -n "$resume" ]]; then sid=$resume
+elif [[ -n "$newsid" && -n "${FAKE_VIBE_HONOR_SESSION_ID:-}" ]]; then sid=$newsid   # opt-in: the other tests count on the numbered ids
+else n=$(( $(cat "$LOGD/.vibe-sessions" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$LOGD/.vibe-sessions"; sid=$(printf '%08x-0000-4000-8000-00000000%04x' "$n" "$n"); fi
+# The session log: $VIBE_HOME/logs/session/unified/<sid>/meta.json (token_usage: the session's running totals) and the
+# model the session was started on (a resume keeps it: --model is refused there).
+sd="$VH/logs/session/unified/$sid"; mkdir -p "$sd"
+if [[ -n "$resume" && -f "$sd/model" ]]; then model=$(cat "$sd/model"); else model=${model_arg:-${cfgmodel:-mistral-5-flash}}; echo "$model" > "$sd/model"; fi
+# FAKE_VIBE_NOSTATS_MAIN=1 made the totals unreadable when the host looked after the last turn; the session
+# log kept accumulating meanwhile and is readable again now.
+[[ -f "$sd/meta.json.good" ]] && mv "$sd/meta.json.good" "$sd/meta.json"
+add_usage() {   # "IN OUT CACHED": adds to the session totals
+  [[ -z "${FAKE_VIBE_NOSTATS_WRAPUP:-}" || "$wrapup" != true ]] || return 0
+  local cur; cur=$(jq -c '.token_usage // {input_tokens: 0, output_tokens: 0, cached_input_tokens: 0}' "$sd/meta.json" 2>/dev/null) || cur='{"input_tokens":0,"output_tokens":0,"cached_input_tokens":0}'
+  jq -n --arg sid "$sid" --argjson c "$cur" --arg u "$1" '($u | split(" ") | map(tonumber)) as $x
+    | {session_id: $sid, token_usage: {input_tokens: ($c.input_tokens + $x[0]), output_tokens: ($c.output_tokens + $x[1]), total_tokens: ($c.input_tokens + $x[0] + $c.output_tokens + $x[1]), cached_input_tokens: ($c.cached_input_tokens + $x[2])}}' > "$sd/meta.json.tmp" \
+    && mv "$sd/meta.json.tmp" "$sd/meta.json"
+}
+fail_user_entry() {   # the user entry only, as Vibe prints it before the model call fails
+  jq -c --arg s "$1" '.sessionId = $s' "$FIX/stream-user-only.jsonl"
+}
+rc_of() { echo "${FAKE_VIBE_RC:-$1}"; }
+case "${FAKE_VIBE_FAIL:-}" in
+  class) cls=${FAKE_VIBE_CLASS:?}
+         fail_user_entry "$sid"
+         mkdir -p "$outdir"
+         [[ -n "$noexport" ]] || jq --arg c "$cls" --arg s "$sid" '.session_id = $s | .error = null
+           | (if $c == "invalid_api_key" or $c == "rate_limit" then .outcome = "infrastructure_failure" | .error = {code: $c, message: "the run did not finish"}
+              elif $c == "mystery" then .outcome = "something_new" else .outcome = $c end)' "$FIX/export-500.json" > "$outdir/export.json"
+         echo "${FAKE_VIBE_STDERR:-Error: the run did not finish}" >&2
+         case "$cls" in mystery|refusal) exit 3;; *) exit "$(rc_of 1)";; esac;;   # (a refusal ends with 3, as real Vibe does)
+  auth) fail_user_entry "$sid"; write_export export-401.json "$sid" "$model"; cat "$FIX/stderr-401.txt" >&2; exit "$(rc_of 1)";;
+  # FAKE_VIBE_NEED_CAP=1: like the real Vibe, which retries a 429 for 300 s unless the retry window is capped
+  # (the caller's timeout then kills it: rc 124 and nothing on stderr).
+  rate) [[ -z "${FAKE_VIBE_NEED_CAP:-}" || "${VIBE_API_RETRY_MAX_ELAPSED_TIME:-}" == 15 ]] || { fail_user_entry "$sid"; exit 124; }
+        fail_user_entry "$sid"; write_export export-429.json "$sid" "$model"; cat "$FIX/stderr-429.txt" >&2; exit "$(rc_of 2)";;
+  limit) jq -c --arg s "$sid" '.sessionId = $s' "$FIX/stream-limit.jsonl"; add_usage "2000 50 1000"; write_export export-limit.json "$sid" "$model" "2000 50 1000"
+         cat "$FIX/stderr-limit.txt" >&2; exit "$(rc_of 3)";;
+  # The model's last message talks about limits and a 403 and the run dies of something else.
+  lastmsg) jq -c --arg s "$sid" 'if .type == "message" and .role == "assistant" then .sessionId = $s | .content[0].text = "I added a token limit check, rate limit handling and a 403 case" else .sessionId = $s end' "$FIX/stream-fresh.jsonl"
+           if [[ -n "${FAKE_VIBE_STDERR+x}" ]]; then printf '%s' "$FAKE_VIBE_STDERR" >&2; else echo "Error: connection reset by peer" >&2; fi
+           exit "$(rc_of 2)";;
+  crash) fail_user_entry "$sid"; write_export export-500.json "$sid" "$model"; echo "Error: the model call blew up: boom" >&2; exit "$(rc_of 2)";;
+  # Not from Vibe: a (made-up) error text that echoes credentials, to check that nothing keeps them.
+  leak) fail_user_entry "$sid"; echo "Error: upstream said Authorization: Bearer sk-LEAKEDKEY0123456789 and MISTRAL_API_KEY=abcdef0123456789abcdef0123456789" >&2; exit 1;;
+esac
+
+stream="$FIX/stream-fresh.jsonl"; fx=export-fresh.json; use="5000 100 2500"
+if [[ -n "$resume" ]]; then stream="$FIX/stream-resume.jsonl"; fx=export-resume.json; use="4000 50 2000"; fi
+wrapup=false; [[ "$prompt" == "(agent-pool) The run ended with uncommitted changes"* ]] && wrapup=true
+# FAKE_VIBE_NOSTATS_WRAPUP=1: the wrap-up turn leaves no readable session totals. FAKE_VIBE_NOSTATS_MAIN=1: the main turn's
+# totals are unreadable when the host looks (the file comes back for the next turn).
+if $wrapup && [[ -n "${FAKE_VIBE_NOSTATS_WRAPUP:-}" ]]; then rm -f "$sd/meta.json"; fi
+if $wrapup && [[ -n "${FAKE_VIBE_NOSTATS_MAIN:-}" && -f "$sd/meta.json.good" ]]; then mv "$sd/meta.json.good" "$sd/meta.json"; fi
+msg="vibe did the thing (session=$sid, model=$model, resume=${resume:-none}, thinking=${think:-none})"
+# The entries up to this turn's user entry come out at once (Vibe flushes per entry), then a pause for SLEEP, then the
+# rest. On a SLEEP the first model call has been billed (the session log has it), as in a run killed mid-turn.
+jq -c --arg s "$sid" '.sessionId = $s' "$stream" > "$LOGD/.vibe-out.$$"
+head -n 1 "$LOGD/.vibe-out.$$"
+if [[ $prompt =~ SLEEP=([0-9]+) ]]; then
+  add_usage "2000 50 1000"
+  sl=${BASH_REMATCH[1]}
+  on_deadline() {   # --time-limit reached or SIGTERM: Vibe stops cleanly and writes its export, exit 3
+    if [[ -n "$noexport" ]]; then exit 143; fi
+    write_export export-deadline.json "$sid" "$model" "2000 50 1000"
+    echo "Stopped: deadline" >&2
+    exit 3
+  }
+  trap 'kill $slp 2>/dev/null; on_deadline' TERM
+  expired=""; if [[ -n "$tlimit" && -z "$noexport" ]] && (( tlimit < sl )); then sl=$tlimit; expired=1; fi
+  sleep "$sl" & slp=$!; wait "$slp" || true
+  [[ -z "$expired" ]] || { rm -f "$LOGD/.vibe-out.$$"; on_deadline; }
+  trap - TERM
+  add_usage "$(awk -v u="$use" 'BEGIN {split(u, a, " "); print a[1] - 2000, a[2] - 50, a[3] - 1000}')"   # the rest of this run's tokens
+else
+  add_usage "$use"
+fi
+if [[ -n "${FAKE_VIBE_NOSTATS_MAIN:-}" ]] && ! $wrapup; then cp "$sd/meta.json" "$sd/meta.json.good"; echo '{' > "$sd/meta.json"; fi
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  branch=$(git rev-parse --abbrev-ref HEAD)
+  echo "vibe run $(date +%s%N) session=$sid" >> vibe-work.txt
+  git add -A && git commit -qm "fake vibe work"
+  git push -q -u origin "$branch"
+  if [[ -n "${FAKE_VIBE_DIRTY:-}" ]] && ! $wrapup; then echo "left over $(date +%s%N)" > vibe-dirty.txt; fi
+else branch="(no repo)"; fi
+if [[ $prompt != *NORESULT* && -d "$LOGD/job" ]]; then
+  { echo "## Summary"; echo "- $msg"; echo "## Branch"; echo "$branch"; } > "$LOGD/job/result.md"
+fi
+jq -c --arg s "$sid" --arg m "$msg" '.sessionId = $s | if .type == "message" and .role == "assistant" and .content[0].text == "ok done" then .content[0].text = $m else . end' "$stream" > "$LOGD/.vibe-out.$$"
+tail -n +2 "$LOGD/.vibe-out.$$"
+rm -f "$LOGD/.vibe-out.$$"
+write_export "$fx" "$sid" "$model" "$use"
+exit 0

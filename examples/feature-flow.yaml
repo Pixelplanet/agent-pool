@@ -1,0 +1,40 @@
+name: "{{var:name|feature}}"
+# Shown in the dashboard: always pass --var desc="one line: what this flow does" (without it the
+# dashboard shows the running step's description).
+description: "{{var:desc|}}"
+steps:
+  build:
+    description: "Implement {{var:name|the feature}}"
+    profile: "{{var:profile|medium}}"
+    model: "{{var:model|sonnet}}"
+    effort: high
+    pr: true
+    brief: |
+      Implement the following task cleanly and verify with tests:
+      {{var:task}}
+
+      End your final message with a short summary in /home/agent/job/result.md.
+
+  review:
+    description: "Review {{var:name|the feature}} for correctness and tests"
+    profile: "{{var:review_profile|review}}"
+    model: "{{var:review_model|haiku}}"
+    after: build
+    base_job: build
+    brief: |
+      Review the changes on branch {{branch:build}} relative to {{base:build}}.
+      Run quick checks if applicable.
+      End /home/agent/job/result.md with:
+      FINDINGS: none
+      or
+      FINDINGS: N (high X, medium Y, low Z)
+
+  fix:
+    description: "Fix the review findings in {{var:name|the feature}}"
+    followup_of: build
+    after: review
+    if: findings(review) > 0
+    model: "{{var:model|sonnet}}"
+    message: |
+      Address every valid issue reported by the reviewer:
+      {{result:review}}

@@ -1,0 +1,465 @@
+#!/usr/bin/env bash
+# ap - client for agent-pool. Runs on your machine, inside a git repo.
+# Talks to the server via ssh (host alias from AGENT_POOL_SSH, default "agent-pool").
+#
+# Env:
+#   AGENT_POOL_SSH      ssh host alias (default agent-pool)
+#   AGENT_POOL_SSH_BIN  ssh program. Default: `ssh`, except in Git Bash/MSYS/Cygwin on Windows
+#                       when no SSH_AUTH_SOCK is set and Windows' OpenSSH exists: then
+#                       /c/Windows/System32/OpenSSH/ssh.exe, which uses the Windows ssh-agent
+#                       service (Git Bash's own ssh can't see keys held there).
+set -euo pipefail
+
+HOST="${AGENT_POOL_SSH:-agent-pool}"
+WIN_SSH="${AGENT_POOL_WIN_SSH:-/c/Windows/System32/OpenSSH/ssh.exe}"   # override for tests
+SSH_BIN_AUTO=""
+pick_ssh() {
+  if [[ -n "${AGENT_POOL_SSH_BIN:-}" ]]; then echo "$AGENT_POOL_SSH_BIN"; return; fi
+  case "$(uname -s 2>/dev/null)" in
+    MSYS*|MINGW*|CYGWIN*)
+      # A running Git Bash agent (SSH_AUTH_SOCK) means the user set that up on purpose.
+      if [[ -z "${SSH_AUTH_SOCK:-}" && -x "$WIN_SSH" ]]; then echo "$WIN_SSH"; return; fi;;
+  esac
+  echo ssh
+}
+SSH_BIN=$(pick_ssh)
+[[ -n "${AGENT_POOL_SSH_BIN:-}" || "$SSH_BIN" == ssh ]] || SSH_BIN_AUTO=" (auto-detected Windows OpenSSH)"
+die() { echo "ap: $*" >&2; exit 2; }
+CLEAN_REF=""; CLEAN_DIR=""
+cleanup() { [[ -z "$CLEAN_REF" ]] || git update-ref -d "$CLEAN_REF" 2>/dev/null || true; [[ -z "$CLEAN_DIR" ]] || rm -rf "$CLEAN_DIR" "$CLEAN_DIR.in"; }
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+# With nobody at a terminal (e.g. Claude's Bash tool), ssh must never prompt: BatchMode makes a
+# missing key/agent fail at once instead of hanging on a passphrase prompt.
+interactive() { [[ -t 2 ]] && { : </dev/tty; } 2>/dev/null; }
+# A dropped connection (seen with Windows' OpenSSH: "Connection reset by ... port 22") is retried
+# up to 3 times. Input for the server comes from the file $REMOTE_IN (so it can be sent again);
+# starts and followups carry a --client-token, so a retry after the server already did the work
+# gets the same id back instead of doing it twice. Login problems are not retried.
+ssh_retryable() {
+  ! grep -qiE 'permission denied|host key|could not resolve|no such identity|too many authentication' "$1" \
+    && grep -qiE 'connection (reset|closed|timed out|refused)|broken pipe|kex_exchange|closed by remote host|lost connection' "$1"
+}
+client_token() { od -An -N8 -tx1 /dev/urandom | tr -d ' \n'; }
+remote() {
+  local opts=(-o ConnectTimeout=15) rc=0 try=1 err
+  interactive || opts+=(-o BatchMode=yes)
+  err=$(mktemp)
+  while :; do
+    rc=0
+    if [[ -n "${REMOTE_IN:-}" ]]; then "$SSH_BIN" "${opts[@]}" "$HOST" agentctl "$@" <"$REMOTE_IN" 2>"$err" || rc=$?
+    else "$SSH_BIN" "${opts[@]}" "$HOST" agentctl "$@" 2>"$err" || rc=$?; fi
+    (( rc == 255 && try < 3 )) && [[ -z "${REMOTE_NORETRY:-}" ]] && ssh_retryable "$err" || break
+    echo "ap: ssh connection failed ($(grep -v '^[[:space:]]*$' "$err" | tail -1)); retrying ($((try + 1))/3)" >&2
+    sleep $((try * 2)); try=$((try + 1))
+  done
+  cat "$err" >&2; rm -f "$err"
+  if (( rc == 255 )); then
+    {
+      echo "ap: ssh to '$HOST' failed (could not connect or authenticate)."
+      echo "ap: ssh used: $SSH_BIN$SSH_BIN_AUTO; override with AGENT_POOL_SSH_BIN"
+      echo "ap: test it with: $SSH_BIN $HOST agentctl capacity"
+      if ! interactive; then
+        echo "ap: no terminal, so ssh can't ask for a key passphrase. Load the key into an ssh-agent:"
+        echo "ap:   Windows: Get-Service ssh-agent | Set-Service -StartupType Automatic; Start-Service ssh-agent;"
+        echo "ap:            ssh-add \$HOME\\.ssh\\agent-pool"
+        echo "ap:            (in Git Bash, ap uses Windows' ssh.exe automatically unless SSH_AUTH_SOCK"
+        echo "ap:            or AGENT_POOL_SSH_BIN is set; to force it:"
+        echo "ap:            export AGENT_POOL_SSH_BIN=/c/Windows/System32/OpenSSH/ssh.exe)"
+        echo "ap:   Linux/macOS: eval \"\$(ssh-agent)\"; ssh-add ~/.ssh/agent-pool"
+        echo "ap: (see the README, 'Windows clients')"
+      fi
+    } >&2
+  fi
+  return "$rc"
+}
+
+# Jobs are labelled with the project (repo dir) name so `ap list` shows this project's jobs.
+# Your identity (owner) is fixed by your ssh key on the server.
+label() {
+  local top; top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+  basename "$top" | tr -c 'A-Za-z0-9._:@/\n-' '_' | head -c 80
+}
+
+# --repo names another repo than this checkout's origin: this checkout's history must not be sent there
+# (it would land on the worker's branch and fail the push size hook), and its base branch is checked by the server.
+other_repo() {
+  local o; o=$(git config --get remote.origin.url 2>/dev/null) || return 0
+  o=${o%.git}; [[ "$o" =~ github\.com[:/]([^/]+/[^/]+)$ ]] || return 0
+  [[ "${1,,}" != "${BASH_REMATCH[1],,}" ]]
+}
+
+origin_repo() {
+  local url; url=$(git config --get remote.origin.url 2>/dev/null) || die "no 'origin' remote; pass --repo OWNER/NAME"
+  url=${url%.git}
+  [[ "$url" =~ github\.com[:/]([^/]+/[^/]+)$ ]] || die "origin is not a GitHub repo: $url"
+  echo "${BASH_REMATCH[1]}"
+}
+
+# Commit containing the working tree (tracked changes; plus untracked files if $1=true),
+# without touching the user's index, branches or stash.
+snapshot_commit() {
+  local untracked=$1 idx; idx=$(mktemp)
+  GIT_INDEX_FILE=$idx git read-tree HEAD
+  # core.safecrlf=false only silences the "LF will be replaced by CRLF" warning per file (Windows,
+  # core.autocrlf=true); it doesn't change what gets snapshotted. Don't touch core.autocrlf here.
+  if $untracked; then GIT_INDEX_FILE=$idx git -c core.safecrlf=false add -A
+  else GIT_INDEX_FILE=$idx git -c core.safecrlf=false add -u; fi
+  local tree; tree=$(GIT_INDEX_FILE=$idx git write-tree); rm -f "$idx"
+  if [[ "$tree" == "$(git rev-parse 'HEAD^{tree}')" ]]; then git rev-parse HEAD
+  else git commit-tree "$tree" -p HEAD -m "agent-pool snapshot of local working tree"; fi
+}
+
+cmd_start() {
+  local repo="" base="" profile="" pr=false timeout_s="" local_state=true brief="-" setup="" untracked=false model="" effort="" priority=""
+  local after="" after_any=false cond="" base_job="" extra=() runcmd="" desc=""
+  while (($#)); do case $1 in
+    --desc) desc=$2; shift 2;;
+    --harness) extra+=(--harness "$2"); shift 2;;
+    --provider) extra+=(--provider "$2"); shift 2;; --subagents|--ultracode|--allow-large-files) extra+=("$1"); shift;;
+    --run) extra+=(--script-b64 "$(b64 "$2")"); runcmd=$2; shift 2;;
+    --artifacts) extra+=(--artifacts-b64 "$(b64 "$2")"); shift 2;;   # globs: ssh only passes [A-Za-z0-9...]
+    --repo) repo=$2; shift 2;; --base) base=$2; shift 2;; --profile) profile=$2; shift 2;;
+    --pr) pr=true; shift;; --include-untracked) untracked=true; shift;;
+    --model) model=$2; shift 2;; --effort) effort=$2; shift 2;; --priority) priority=$2; shift 2;;
+    --after) after=$2; shift 2;; --after-any) after_any=true; shift;; --if) cond=$2; shift 2;;
+    --base-job) base_job=$2; shift 2;; --timeout) timeout_s=$2; shift 2;; --no-local) local_state=false; shift;;
+    --brief-file) brief=$2; shift 2;; --setup-file) setup=$2; shift 2;;
+    *) die "start: unknown option $1";; esac; done
+  git rev-parse --git-dir >/dev/null 2>&1 || die "run inside a git repository"
+  local other=false
+  if [[ -n "$repo" ]] && other_repo "$repo"; then
+    other=true; [[ -n "$base" ]] || die "--repo $repo is not this checkout's repo; pass --base BRANCH (a branch of $repo)"
+    $local_state && echo "ap: note: --repo $repo is not this checkout's repo: starting from $repo's '$base' on GitHub (as --no-local)" >&2
+    local_state=false
+  fi
+  [[ -n "$repo" ]] || repo=$(origin_repo)
+  [[ -n "$base" ]] || base=$(git rev-parse --abbrev-ref HEAD)
+  [[ "$base" != HEAD ]] || die "detached HEAD; pass --base BRANCH"
+
+  local tmp; tmp=$(mktemp -d); CLEAN_DIR=$tmp
+  if [[ -n "$runcmd" && "$brief" == - ]]; then printf '(script step) %s\n' "$runcmd" > "$tmp/brief.md"
+  elif [[ "$brief" == - ]]; then cat > "$tmp/brief.md"; else cp -- "$brief" "$tmp/brief.md"; fi
+  [[ -s "$tmp/brief.md" ]] || die "brief is empty"
+  [[ -n "$setup" ]] && cp -- "$setup" "$tmp/setup.sh"
+
+  [[ -z "$base_job" ]] || local_state=false   # the worker starts from that job's pushed branch
+  if $local_state; then
+    local ut; ut=$(git ls-files --others --exclude-standard | head -20)
+    if [[ -n "$ut" ]] && ! $untracked; then
+      echo "ap: note: untracked files are NOT sent (they would end up on the pushed branch)." >&2
+      echo "ap:       add them with 'git add', or pass --include-untracked:" >&2
+      sed 's/^/ap:         /' <<<"$ut" >&2
+    fi
+    local snap ref="refs/agent-pool/snap-$$"
+    snap=$(snapshot_commit "$untracked")
+    CLEAN_REF=$ref; git update-ref "$ref" "$snap"
+    git bundle create -q "$tmp/repo.bundle" "$ref" 2>/dev/null || git bundle create "$tmp/repo.bundle" "$ref"
+  elif [[ -z "$base_job" ]] && ! $other; then
+    git ls-remote --exit-code --heads origin "$base" >/dev/null || die "branch '$base' is not on GitHub; push it or omit --no-local"
+  fi
+
+  local args=(start --package - --repo "$repo" --base "$base" --label "$(label)")
+  [[ -n "$profile" ]] && args+=(--profile "$profile")
+  [[ -n "$timeout_s" ]] && args+=(--timeout "$timeout_s")
+  [[ -n "$model" ]] && args+=(--model "$model")
+  [[ -n "$effort" ]] && args+=(--effort "$effort")
+  [[ -n "$priority" ]] && args+=(--priority "$priority")
+  [[ -n "$after" ]] && args+=(--after "$after")
+  $after_any && args+=(--after-any)
+  [[ -n "$cond" ]] && args+=(--if-b64 "$(b64 "$cond")")
+  [[ -n "$base_job" ]] && args+=(--base-job "$base_job")
+  $pr && args+=(--pr)
+  if [[ -n "$desc" ]]; then args+=(--desc-b64 "$(b64 "$desc")")   # free text: ssh only passes [A-Za-z0-9...]
+  else echo "ap: note: no --desc given; the dashboard shows the brief's first line instead" >&2; fi
+  args+=("${extra[@]}" --client-token "$(client_token)")
+  tar -C "$tmp" -cf "$tmp.in" . && REMOTE_IN="$tmp.in" remote "${args[@]}"
+}
+
+b64() { printf '%s' "$1" | base64 | tr -d '\n'; }
+
+# ap followup ID [--if EXPR ...]: conditions travel base64-encoded (ssh splits on spaces).
+cmd_followup() {
+  local args=() id=${1:?usage: ap followup ID [options] < message} msg=- runcmd=""; shift
+  while (($#)); do case $1 in
+    --if) args+=(--if-b64 "$(b64 "$2")"); shift 2;;
+    --desc) [[ -z "$2" ]] || args+=(--desc-b64 "$(b64 "$2")"); shift 2;;   # empty: ssh would drop the word
+    --message-file) msg=$2; shift 2;;
+    --run) args+=(--script-b64 "$(b64 "$2")"); msg=/dev/null; runcmd=$2; shift 2;;
+    *) args+=("$1"); shift;; esac; done
+  local tmp; tmp=$(mktemp -d); CLEAN_DIR=$tmp
+  if [[ -n "$runcmd" ]]; then printf '(script step) %s\n' "$runcmd" > "$tmp.in"
+  elif [[ "$msg" == - ]]; then cat > "$tmp.in"; else cp -- "$msg" "$tmp.in"; fi
+  REMOTE_IN="$tmp.in" remote followup "$id" "${args[@]}" --client-token "$(client_token)"
+}
+
+flow_template_dirs() {
+  local top user_dir builtin_dir
+  top=$(git rev-parse --show-toplevel 2>/dev/null || true)
+  [[ -n "$top" && -d "$top/.agent-pool/templates" ]] && printf 'project\t%s\n' "$top/.agent-pool/templates"
+  user_dir="${XDG_CONFIG_HOME:-$HOME/.config}/agent-pool/templates"
+  [[ -d "$user_dir" ]] && printf 'user\t%s\n' "$user_dir"
+  # Built-in templates: next to a repo checkout of ap, or where install-claude.sh puts them.
+  local top_ap; top_ap="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")/.." && pwd)"
+  builtin_dir="$top_ap/examples"
+  if [[ -d "$builtin_dir" && -f "$top_ap/bin/agentctl" ]]; then printf 'builtin\t%s\n' "$builtin_dir"   # an agent-pool checkout
+  else
+    builtin_dir="${XDG_DATA_HOME:-$HOME/.local/share}/agent-pool/templates"
+    [[ -d "$builtin_dir" ]] && printf 'builtin\t%s\n' "$builtin_dir"
+  fi
+  return 0
+}
+
+flow_find_template() {
+  local name=$1 src dir cand
+  if [[ -f "$name" ]]; then printf 'file\t%s\n' "$name"; return 0; fi
+  [[ "$name" != /* && "$name" != *..* ]] || return 1
+  while IFS=$'\t' read -r src dir; do
+    for cand in "$dir/$name" "$dir/$name.yaml" "$dir/$name.yml" "$dir/$name.json"; do
+      if [[ -f "$cand" ]]; then printf '%s\t%s\n' "$src" "$cand"; return 0; fi
+    done
+  done < <(flow_template_dirs)
+  return 1
+}
+
+cmd_flow_templates() {
+  local src dir f base ext tname vars found=0
+  local -A seen=()
+  while IFS=$'\t' read -r src dir; do
+    for f in "$dir"/*.yaml "$dir"/*.yml "$dir"/*.json; do
+      [[ -f "$f" ]] || continue
+      base=$(basename "$f")
+      tname=${base%.*}; ext=${base##*.}
+      [[ -n "${seen[$tname]+x}" ]] && continue
+      seen[$tname]=1
+      vars=$(grep -oE '\{\{var:[A-Za-z_][A-Za-z0-9_]*(\|[^}]*)?\}\}' "$f" 2>/dev/null \
+        | sed -E 's/^\{\{var://; s/\}\}$//' | sort -u | paste -sd ', ' - || true)
+      printf '%s\t%s\t%s\t%s\n' "$tname" "$src" "$f" "${vars:--}"
+      found=$((found + 1))
+    done
+  done < <(flow_template_dirs)
+  (( found > 0 )) || echo "(no flow templates found)"
+}
+
+# Expand {{var:KEY}} and {{var:KEY|DEFAULT}} in FILE using FLOW_VARS associative array.
+expand_vars_file() {   # FILE [yaml]: replace {{var:K}}; for the flow file itself (yaml) keep the YAML intact
+  local f=$1 yaml=${2:-} content="" out="" tout="" key def val tok has_def tline q ind
+  IFS= read -r -d '' content < "$f" || true
+  while [[ "$content" =~ \{\{var:([A-Za-z_][A-Za-z0-9_]*)(\|([^}]*))?\}\} ]]; do
+    tok="${BASH_REMATCH[0]}"
+    key="${BASH_REMATCH[1]}"
+    has_def=false; [[ -n "${BASH_REMATCH[2]:-}" ]] && has_def=true
+    def="${BASH_REMATCH[3]:-}"
+    if [[ -n "${FLOW_VARS[$key]+x}" ]]; then
+      val="${FLOW_VARS[$key]}"
+    elif $has_def; then
+      val="$def"
+    else
+      die "flow: template $(basename "$f") requires --var $key=VALUE"
+    fi
+    if [[ -n "$yaml" ]]; then
+      # Inside "..." escape the value; elsewhere indent its extra lines like the placeholder's line
+      # (a multi-line task stays inside a `brief: |` block). Quotes are counted on the template's
+      # own text, so earlier values on the line can't flip it.
+      tline="$tout${content%%"$tok"*}"; tline=${tline##*$'\n'}
+      q=${tline//\\/}; q=${q//\\\"/}; q=${q//[^\"]/}
+      if (( ${#q} % 2 == 1 )); then
+        val=${val//\/\\}; val=${val//\"/\\\"}; val=${val//$'\r'/}; val=${val//$'\n'/\n}
+      elif [[ "$val" == *$'\n'* ]]; then
+        ind=${tline%%[![:space:]]*}
+        [[ "$tline" =~ ^[[:space:]]*$ ]] || ind="$ind  "   # e.g. `key: {{var:x}}` -> deeper than the key
+        val=${val//$'\r'/}; val=${val//$'\n'/$'\n'$ind}
+      fi
+    fi
+    out+="${content%%"$tok"*}$val"
+    tout+="${content%%"$tok"*}X"
+    content="${content#*"$tok"}"
+  done
+  printf '%s' "$out$content" > "$f"
+}
+
+# ap flow|chain start FILE|TEMPLATE [--var K=V]: send the flow file, referenced files, and local repo.
+cmd_chain() {
+  local sub=${1:-}; shift || true
+  case "$sub" in
+    start|check) ;;
+    templates) cmd_flow_templates | { if command -v column >/dev/null; then column -t -s $'\t'; else tr '\t' ' '; fi; }; return;;
+    fetch) chain_fetch "$@"; return;;
+    artifacts) local cid=${1:?usage: ap flow artifacts FLOW_ID STEP [DIR]} st=${2:?step}
+      fetch_artifacts "${3:-artifacts/$1/$2}" chain artifacts "$cid" "$st"; return;;
+    set) local sargs=(); while (($#)); do case $1 in --desc) sargs+=(--desc-b64 "$(b64 "${2:?--desc TEXT}")"); shift 2;; *) sargs+=("$1"); shift;; esac; done
+      remote chain set "${sargs[@]}"; return;;
+    *) remote chain "$sub" "$@"; return;;
+  esac
+  local file="" repo="" base="" local_state=true untracked=false kv
+  declare -gA FLOW_VARS=()
+  while (($#)); do case $1 in
+    --repo) repo=$2; shift 2;; --base) base=$2; shift 2;; --no-local) local_state=false; shift;;
+    --include-untracked) untracked=true; shift;;
+    --var)
+      kv=${2:?--var requires KEY=VAL}; shift 2
+      [[ "$kv" == *=* ]] || die "flow: --var must be KEY=VALUE (got '$kv')"
+      local vk=${kv%%=*} vv=${kv#*=}
+      [[ "$vk" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "flow: bad variable name '$vk'"
+      FLOW_VARS[$vk]=$vv;;
+    -*) die "flow start: unknown option $1";;
+    *) file=$1; shift;; esac; done
+  [[ -n "$file" ]] || die "usage: ap flow start|check FLOW.yaml|TEMPLATE [--var K=V] [--base BRANCH] [--repo OWNER/NAME] [--no-local]"
+  local resolved="" src=""
+  resolved=$(flow_find_template "$file") || die "flow file or template not found: $file (list templates with: ap flow templates)"
+  IFS=$'\t' read -r src file <<<"$resolved"
+  git rev-parse --git-dir >/dev/null 2>&1 || die "run inside the project's git repository"
+  local other=false
+  if [[ -n "$repo" ]] && other_repo "$repo"; then
+    other=true; [[ -n "$base" ]] || die "--repo $repo is not this checkout's repo; pass --base BRANCH (a branch of $repo)"
+    $local_state && echo "ap: note: --repo $repo is not this checkout's repo: starting from $repo's '$base' on GitHub (as --no-local)" >&2
+    local_state=false
+  fi
+  [[ -n "$repo" ]] || repo=$(origin_repo)
+  [[ -n "$base" ]] || base=$(git rev-parse --abbrev-ref HEAD)
+  local tmp; tmp=$(mktemp -d); CLEAN_DIR=$tmp
+  local ext=yaml; [[ "$file" == *.json ]] && ext=json
+  cp -- "$file" "$tmp/chain.$ext"
+  expand_vars_file "$tmp/chain.$ext" yaml
+  grep -qE '^repo_state:[[:space:]]*remote' "$tmp/chain.$ext" && local_state=false
+  local dir f; dir=$(dirname "$file")
+  # Files the flow names (brief_file, message_file, setup_file), relative to the resolved file.
+  while read -r f; do
+    [[ -n "$f" ]] || continue
+    [[ "$f" != /* && "$f" != *..* ]] || die "flow start: '$f': use paths relative to the flow file, without .."
+    [[ -f "$dir/$f" ]] || die "flow start: '$f' (named in $file) not found"
+    mkdir -p "$tmp/files/$(dirname "$f")"; cp -- "$dir/$f" "$tmp/files/$f"
+    expand_vars_file "$tmp/files/$f"
+  done < <({ sed -nE 's/^[[:space:]]*"?(brief_file|message_file|setup_file)"?[[:space:]]*:[[:space:]]*"?([^"#[:space:]]+)"?.*$/\2/p' "$tmp/chain.$ext"
+              # brief_files: [a.md, b.md] (a list on one line)
+              sed -nE 's/^[[:space:]]*"?brief_files"?[[:space:]]*:[[:space:]]*\[([^]]*)\].*$/\1/p' "$tmp/chain.$ext" | tr ',' '\n' | sed -E 's/^[[:space:]"]+//; s/[[:space:]"]+$//'
+            } | sort -u)
+  if [[ "$sub" == check ]]; then   # validate only: no working tree, nothing started
+    tar -C "$tmp" -cf "$tmp.in" . && REMOTE_IN="$tmp.in" remote chain start --package - --repo "$repo" --base "$base" --dry-run
+    return
+  fi
+  if $local_state; then
+    local snap ref="refs/agent-pool/snap-$$"
+    snap=$(snapshot_commit "$untracked")
+    CLEAN_REF=$ref; git update-ref "$ref" "$snap"
+    git bundle create -q "$tmp/repo.bundle" "$ref" 2>/dev/null || git bundle create "$tmp/repo.bundle" "$ref"
+  fi
+  tar -C "$tmp" -cf "$tmp.in" . && REMOTE_IN="$tmp.in" remote chain start --package - --repo "$repo" --base "$base" --label "$(label)" --client-token "$(client_token)"
+}
+
+# Fetch every pushed branch of a chain (one per job; followup steps work on their job's branch).
+chain_fetch() {
+  local cid=${1:?usage: ap chain fetch CHAIN_ID} j b pushed n=0 out
+  out=$(remote chain branches "$cid") || exit $?
+  while IFS=$'\t' read -r j b pushed; do
+    [[ -n "$j" ]] || continue
+    if [[ "$pushed" != true ]]; then echo "$j: $b not pushed"; continue; fi
+    git fetch -q origin "$b:refs/remotes/origin/$b" && { echo "fetched origin/$b"; n=$((n + 1)); } || echo "$j: could not fetch $b" >&2
+  done <<<"$out"
+  echo "$n branch(es) fetched"
+}
+
+# ap artifacts JOB [--run N] [DIR]: unpack a run's artifacts into DIR (default ./artifacts/JOB).
+cmd_artifacts() {
+  local id=${1:?usage: ap artifacts JOB_ID [--run N] [DIR]} run=() dir; shift
+  [[ "${1:-}" == --run ]] && { run=(--run "$2"); shift 2; }
+  fetch_artifacts "${1:-artifacts/$id}" artifacts "$id" "${run[@]}"
+}
+# fetch_artifacts DIR AGENTCTL_ARGS...: download the tar to a file first (no ssh retry: a retry would
+# append a second stream), check it holds only plain relative files, then unpack into DIR.
+fetch_artifacts() {
+  local dir=$1 tmp; shift; tmp=$(mktemp -d); CLEAN_DIR=$tmp
+  REMOTE_NORETRY=1 remote "$@" > "$tmp/a.tar" || { echo "ap: download failed" >&2; return 1; }
+  tar -tf "$tmp/a.tar" > "$tmp/list" 2>/dev/null || { echo "ap: the download is not a complete tar; try again" >&2; return 1; }
+  if tar -tvf "$tmp/a.tar" | cut -c1 | grep -qv '^-' || grep -qE '^/|(^|/)\.\.(/|$)' "$tmp/list"; then
+    echo "ap: refusing to unpack: the archive has links or paths outside its directory" >&2; return 1
+  fi
+  mkdir -p "$dir"
+  # Keep the default ./artifacts/ out of git (and out of a later --include-untracked bundle).
+  if [[ "$dir" == artifacts/* ]] && local gd && gd=$(git rev-parse --git-dir 2>/dev/null); then
+    mkdir -p "$gd/info"; grep -qxF '/artifacts/' "$gd/info/exclude" 2>/dev/null || echo '/artifacts/' >> "$gd/info/exclude"
+  fi
+  tar -xf "$tmp/a.tar" -C "$dir" --no-same-owner || return 1
+  echo "unpacked $(wc -l < "$tmp/list" | tr -d ' ') file(s) into $dir:"; head -20 "$tmp/list" | sed 's/^/  /'
+}
+
+cmd_fetch() {
+  local id=${1:?usage: ap fetch JOB_ID}
+  git fetch -q origin "agent/$id:refs/remotes/origin/agent/$id"
+  echo "fetched origin/agent/$id"
+  git --no-pager log --oneline "HEAD..origin/agent/$id" | head -20
+  git --no-pager diff --stat "HEAD...origin/agent/$id" | tail -15
+}
+
+usage() { cat <<'EOF'
+ap - send work to agent-pool workers (run inside a git repo)
+
+  ap start [--profile small|medium|large|huge] [--base BRANCH] [--repo OWNER/NAME]
+           [--pr] [--timeout SECS] [--priority high|normal|low] [--no-local] [--include-untracked]
+           [--model opus|sonnet|haiku|<name>] [--effort low|medium|high|xhigh|max]
+           (codex also takes --effort ultra; a codex model may list fewer levels, see 'ap models')
+           [--setup-file FILE] [--brief-file FILE] [--harness claude|agy|codex|vibe] [--provider NAME] [--subagents] [--ultracode]
+           [--allow-large-files] --desc "what the job does, in plain words"
+      Brief on stdin (or --brief-file). --desc: one line (under ~100 chars) the dashboard shows
+      for the job, e.g. --desc "Add usage-limit hold parsing to the Codex harness"; always give one
+      (without it the dashboard shows the brief's first line). Sends your local state incl. uncommitted changes to
+      tracked files (untracked only with --include-untracked) unless --no-local, which makes
+      the worker clone BRANCH from GitHub.
+      Prints the job id.
+  ap wait ID [--timeout SECS]     wait, then print the result (exit 0 = done, 124 = still running)
+  ap result ID [--run N|--all] | status ID | logs ID [--tail N] [--follow]
+  ap fetch ID                     git fetch the worker's branch origin/agent/ID and show a summary
+  ap bump ID [--priority high|normal|low]   raise or lower a queued job's priority (default: high)
+  ap artifacts ID [--run N] [DIR] unpack the files a job kept (start --artifacts "dist/*.zip"; flow key artifacts:)
+  ap flow artifacts ID STEP [DIR]
+  ap followup ID [--fresh] [--model M] [--effort E] [--timeout S] [--after J --if EXPR] [--desc TEXT]   continue the job
+                                  (--desc: a new description when the work changes; else it keeps its own)
+                                  (--fresh: same sandbox, new conversation with the last result.md)
+                                  (message on stdin or --message-file F)
+  ap start ... --after J[,J] [--after-any] [--if 'findings(J) > 0'] [--base-job J]
+                                  wait for other jobs; start from a job's pushed branch
+  ap flow start FLOW.yaml|TEMPLATE [--var K=V]   create a build -> review -> fix flow (alias: chain; docs/CHAINS.md)
+                                  (give the flow a top-level description: and each step one)
+  ap flow check FLOW.yaml|TEMPLATE [--var K=V]   validate it and show steps (starts nothing)
+  ap flow templates               list reusable flow templates (.agent-pool/templates/, ~/.config/agent-pool/templates/, examples/)
+  ap flow wait ID [--timeout S]   wait for all steps (0 = all done/skipped, 1 = something failed, 124 = still running)
+  ap flow report ID [--json]      per step: ready/start/end, wait, run time, tokens, findings; totals
+  ap flow results ID              every step's result.md
+  ap flow fetch ID                git fetch every pushed branch of the flow
+  ap flow resume ID               continue failed/timed-out/interrupted steps (finished ones stay)
+  ap flow set ID STEP --model M   change model/effort/provider/harness/--desc of a step that hasn't started
+  ap start --run CMD | ap followup ID --run CMD   a script step: run CMD in the sandbox, no model
+  ap flow status|logs|stop|delete|list ID
+  ap stop ID | ap delete ID [--remote-branch]   (--remote-branch also deletes agent/ID on GitHub)
+  ap list [--mine|--all]          this project's jobs (or all of yours / everyone's)
+  ap history [--limit N] [--status S] [--repo R] [--mine] [--json]   archived job stats (kept after delete)
+  ap capacity                     free resources, queue, profiles
+  ap providers [--json]           model providers the server offers besides the Claude login
+  ap agy                          Antigravity (agy) harness status and settings
+  ap codex                        Codex harness (ChatGPT subscription) status: login type, model list, limits
+  ap vibe                         Mistral Vibe harness (Vibe API key) status: key stored?, version, models, limits
+  ap models [--json]              the owner's model policy: per harness/provider the order and ok/avoid/blocked
+                                  (run it before choosing --model; it wins over any docs)
+
+Env: AGENT_POOL_SSH (ssh host alias, default agent-pool)
+EOF
+}
+
+c=${1:-help}; shift || true
+case $c in
+  start)    cmd_start "$@";;
+  fetch)    cmd_fetch "$@";;
+  artifacts) cmd_artifacts "$@";;
+  list)     case ${1:-} in --all) shift; remote list "$@";; --mine) shift; remote list --mine "$@";;
+              *) remote list --mine --label "$(label)" "$@";; esac;;
+  followup) cmd_followup "$@";;
+  flow|chain) cmd_chain "$@";;
+  wait|result|status|logs|stop|capacity|delete|history|bump) remote "$c" "$@";;
+  providers) case ${1:-} in --json) remote provider list --json;; "") remote provider list;; *) die "providers: [--json]";; esac;;
+  agy)       remote agy status;;
+  codex)     remote codex status "$@";;
+  vibe)      remote vibe status "$@";;
+  models)    remote models "$@";;
+  help|-h|--help) usage;;
+  *) usage >&2; exit 2;;
+esac

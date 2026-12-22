@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# Merge agent-pool snippets into an existing Claude Code config without touching
+# anything else. Idempotent: running it again changes nothing.
+#
+#   merge-claude-config [--claude-dir DIR] [--settings FILE]... [--claude-md FILE] [--dry-run]
+#
+#   --claude-dir DIR   config dir to update (default: ~/.claude)
+#   --settings FILE    JSON snippet merged into DIR/settings.json (repeatable). Only ADDS:
+#                      missing keys are added, array entries (e.g. permissions.allow) are
+#                      appended if not already present; existing values, other permissions
+#                      and hooks are never changed or removed. Conflicting scalars are kept
+#                      as they are and reported.
+#   --claude-md FILE   text appended to DIR/CLAUDE.md inside agent-pool markers; on rerun
+#                      the marked block is updated in place, never duplicated.
+#   --settings-target F   write settings here instead of DIR/settings.json
+#                         (e.g. <project>/.claude/settings.local.json)
+#   --claude-md-target F  write the CLAUDE.md block here instead of DIR/CLAUDE.md
+#                         (e.g. <project>/CLAUDE.md)
+#   --dry-run          show a unified diff of what would change; write nothing.
+#
+# Changed files are backed up as <file>.agent-pool-bak.<timestamp> first.
+# Needs bash and diff, plus jq or Python 3 for the JSON part (on Windows: Git Bash, plus
+# `winget install jqlang.jq` or any Python 3). MERGE_CLAUDE_CONFIG_JSON=jq|python forces one.
+set -euo pipefail
+die() { echo "merge-claude-config: $*" >&2; exit 2; }
+
+dir="$HOME/.claude" dry=false md="" settings=() settings_target="" md_target=""
+while (($#)); do case $1 in
+  --claude-dir) dir=$2; shift 2;;
+  --settings) settings+=("$2"); shift 2;;
+  --claude-md) md=$2; shift 2;;
+  --settings-target) settings_target=$2; shift 2;;
+  --claude-md-target) md_target=$2; shift 2;;
+  --dry-run) dry=true; shift;;
+  -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
+  *) die "unknown option $1";;
+esac; done
+(( ${#settings[@]} )) || [[ -n "$md" ]] || die "nothing to do: pass --settings and/or --claude-md"
+
+# --- JSON backend: jq, else Python 3 ---------------------------------------
+PY=""
+find_python() {
+  local c
+  for c in python3 python "py -3"; do
+    # Windows' Store alias "python3" exists but doesn't run; test it for real.
+    if $c -c 'import json, sys; sys.exit(0 if sys.version_info >= (3, 6) else 1)' >/dev/null 2>&1; then PY=$c; return 0; fi
+  done
+  return 1
+}
+backend=${MERGE_CLAUDE_CONFIG_JSON:-}
+case "$backend" in
+  jq) command -v jq >/dev/null || die "jq not found";;
+  python) find_python || die "Python 3 not found";;
+  "") if command -v jq >/dev/null; then backend=jq
+      elif find_python; then backend=python
+      elif (( ${#settings[@]} )); then
+        die "needs jq or Python 3 for settings.json (Windows: winget install jqlang.jq); nothing was changed"
+      fi;;
+  none) backend=""   # tests: behave as if neither is installed
+        (( ${#settings[@]} == 0 )) || die "needs jq or Python 3 for settings.json (Windows: winget install jqlang.jq); nothing was changed";;
+  *) die "MERGE_CLAUDE_CONFIG_JSON must be jq or python";;
+esac
+
+# Python implementation of the same rules as the jq code below.
+py_json() {
+  $PY - "$@" <<'PY'
+import json, sys
+op, args = sys.argv[1], sys.argv[2:]
+def load(p):
+    with open(p, encoding="utf-8") as f:
+        return json.load(f)
+def merge_add(cur, new):
+    for k, v in new.items():
+        if k not in cur: cur[k] = v
+        elif isinstance(cur[k], dict) and isinstance(v, dict): merge_add(cur[k], v)
+        elif isinstance(cur[k], list) and isinstance(v, list):
+            old = list(cur[k]); cur[k] = old + [x for x in v if x not in old]
+    return cur
+def conflicts(cur, new, path):
+    for k, v in new.items():
+        if k not in cur: continue
+        if isinstance(cur[k], dict) and isinstance(v, dict): yield from conflicts(cur[k], v, path + [k])
+        elif isinstance(cur[k], list) and isinstance(v, list): continue
+        elif cur[k] != v: yield ".".join(path + [k])
+try:
+    if op == "isobj":
+        sys.exit(0 if isinstance(load(args[0]), dict) else 1)
+    if op == "equal":
+        sys.exit(0 if load(args[0]) == load(args[1]) else 1)
+    if op == "merge":
+        cur, new = load(args[0]), load(args[1])
+        for c in conflicts(cur, new, []): print(c)
+        with open(args[2], "w", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(merge_add(cur, new), indent=2, ensure_ascii=False) + "\n")
+except (ValueError, OSError):
+    sys.exit(1)
+PY
+}
+json_isobj() {
+  if [[ $backend == jq ]]; then jq -e 'type == "object"' "$1" >/dev/null 2>&1; else py_json isobj "$1"; fi
+}
+json_equal() {
+  if [[ $backend == jq ]]; then jq -e --slurpfile a "$1" '. == $a[0]' "$2" >/dev/null 2>&1; else py_json equal "$1" "$2"; fi
+}
+
+BEGIN='<!-- agent-pool:begin (managed by agent-pool/bin/merge-claude-config; edits inside are replaced) -->'
+END='<!-- agent-pool:end -->'
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+stamp=$(date +%Y%m%d-%H%M%S)
+changed=0
+
+# Apply a candidate file: show diff (dry run) or back up + write in place (keeps owner/mode).
+apply() {
+  local target=$1 cand=$2 label=$3
+  local old="$work/empty" existed=false; : > "$old"
+  if [[ -f "$target" ]]; then old=$target; existed=true; fi
+  if cmp -s "$old" "$cand"; then echo "$label: already up to date ($target)"; return; fi
+  changed=1
+  if $dry; then
+    echo "$label: would change $target"
+    diff -u --label "$target (current)" --label "$target (new)" "$old" "$cand" || true
+    return
+  fi
+  mkdir -p "$(dirname "$target")"
+  if $existed; then
+    cp -p "$target" "$target.agent-pool-bak.$stamp"; cat "$cand" > "$target"
+    echo "$label: updated $target (backup: $target.agent-pool-bak.$stamp)"
+  else
+    cp "$cand" "$target"; echo "$label: created $target"
+  fi
+}
+
+# --- settings.json ---------------------------------------------------------
+if (( ${#settings[@]} )); then
+  target="${settings_target:-$dir/settings.json}"
+  cur="$work/cur.json"
+  if [[ -f "$target" ]]; then
+    json_isobj "$target" \
+      || die "$target is not a JSON object (comments or a syntax error?); fix it first, nothing was changed"
+    cp "$target" "$cur"
+  else
+    echo '{}' > "$cur"
+  fi
+  for s in "${settings[@]}"; do
+    json_isobj "$s" || die "snippet $s is not a JSON object"
+    if [[ $backend == python ]]; then
+      py_json merge "$cur" "$s" "$cur.next" > "$work/conflicts" || die "merging $s failed"
+      sed 's/^/merge-claude-config: keeping existing value for /' "$work/conflicts" >&2
+      mv "$cur.next" "$cur"; continue
+    fi
+    jq --slurpfile new "$s" '
+      def merge_add($new; $path):
+        reduce ($new | keys_unsorted[]) as $k (.;
+          if has($k) | not then .[$k] = $new[$k]
+          elif (.[$k] | type) == "object" and ($new[$k] | type) == "object" then
+            .[$k] |= merge_add($new[$k]; $path + [$k])
+          elif (.[$k] | type) == "array" and ($new[$k] | type) == "array" then
+            .[$k] as $old | .[$k] = $old + [ $new[$k][] | . as $x | select(any($old[]; . == $x) | not) ]
+          else . end);   # same value, or a conflict: keep what is there
+      merge_add($new[0]; [])' "$cur" > "$cur.next" || die "merging $s failed"
+    # Report conflicting values (kept as they are).
+    jq -r --slurpfile new "$s" '
+      def conflicts($new; $path):
+        . as $c | $new | keys_unsorted[] as $k |
+        if ($c | has($k) | not) then empty
+        elif ($c[$k] | type) == "object" and ($new[$k] | type) == "object" then $c[$k] | conflicts($new[$k]; $path + [$k])
+        elif ($c[$k] | type) == "array" and ($new[$k] | type) == "array" then empty
+        elif $c[$k] == $new[$k] then empty
+        else ($path + [$k] | join(".")) end;
+      conflicts($new[0]; [])' "$cur" | sed 's/^/merge-claude-config: keeping existing value for /' >&2
+    mv "$cur.next" "$cur"
+  done
+  # Keep the existing file byte-identical when nothing was added.
+  if [[ -f "$target" ]] && json_equal "$target" "$cur"; then cp "$target" "$cur"; fi
+  apply "$target" "$cur" "settings"
+fi
+
+# --- CLAUDE.md -------------------------------------------------------------
+if [[ -n "$md" ]]; then
+  [[ -s "$md" ]] || die "snippet $md is empty"
+  target="${md_target:-$dir/CLAUDE.md}"
+  cand="$work/CLAUDE.md"
+  block="$work/block"
+  { echo "$BEGIN"; cat "$md"; [[ -z "$(tail -c1 "$md")" ]] || echo; echo "$END"; } > "$block"
+  if [[ -f "$target" ]] && grep -qF "$BEGIN" "$target"; then
+    (( $(grep -cF "$BEGIN" "$target") == 1 && $(grep -cF "$END" "$target") == 1 )) \
+      || die "$target has more than one agent-pool block (or an unterminated one); fix it by hand"
+    # Replace the marked block in place.
+    awk -v b="$BEGIN" -v e="$END" -v f="$block" '
+      $0 == b { while ((getline l < f) > 0) print l; skip = 1; next }
+      $0 == e { skip = 0; next }
+      !skip' "$target" > "$cand"
+  else
+    if [[ -f "$target" ]]; then
+      cat "$target" > "$cand"
+      [[ ! -s "$target" || -z "$(tail -c1 "$target")" ]] || echo >> "$cand"
+      [[ ! -s "$target" ]] || echo >> "$cand"
+    else : > "$cand"; fi
+    cat "$block" >> "$cand"
+  fi
+  apply "$target" "$cand" "CLAUDE.md"
+fi
+
+if $dry; then
+  if (( changed )); then echo "(dry run: nothing written)"; else echo "(dry run: nothing to change)"; fi
+fi

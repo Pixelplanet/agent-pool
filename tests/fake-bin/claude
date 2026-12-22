@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Fake Claude Code for tests: emits stream-json, commits, pushes, writes result.md.
+# Prompt (stdin) keywords: FAIL (exit 1), SLEEP=N, NORESULT (no result.md), NOEVENT (no result event).
+set -euo pipefail
+resume="" model="" effort=""
+if [[ "${1:-}" == --help ]]; then
+  echo "  --model <model>   Model for the current session"
+  [[ -n "${FAKE_CLAUDE_NO_EFFORT:-}" ]] || echo "  --effort <level>  Effort level (low, medium, high, xhigh, max)"
+  exit 0
+fi
+while (($#)); do case $1 in --resume) resume=$2; shift 2;; --model) model=$2; shift 2;; --effort) effort=$2; shift 2;;
+  --append-system-prompt) printf '%s\n' "$2" > "$SB_HOME/system-prompt.txt"; shift 2;;
+  --disallowedTools) echo "disallowed=$2" >> "$SB_HOME/claude-args.log"; shift 2;;
+  --settings) echo "settings=$2" >> "$SB_HOME/claude-args.log"; shift 2;;
+  --output-format) shift 2;; *) shift;; esac; done
+echo "model=${model:-none} effort=${effort:-none}" >> "$SB_HOME/claude-args.log"
+echo "env base=${ANTHROPIC_BASE_URL:-none} auth=${ANTHROPIC_AUTH_TOKEN:-none} oauth=${CLAUDE_CODE_OAUTH_TOKEN:-none} haiku=${ANTHROPIC_DEFAULT_HAIKU_MODEL:-none} sub=${CLAUDE_CODE_SUBAGENT_MODEL:-none} extra=${PROVIDER_TEST_EXTRA:-none} wrapper=${RUSTC_WRAPPER:-none} cache=${SCCACHE_REDIS_ENDPOINT:-none} cachepw=${SCCACHE_REDIS_PASSWORD:+set} incremental=${CARGO_INCREMENTAL:-unset} ignore_io=${SCCACHE_IGNORE_SERVER_IO_ERROR:-unset}" >> "$SB_HOME/claude-args.log"
+prompt=$(cat)
+echo "$prompt" >> "$SB_HOME/prompts.log"
+sid=${resume:-sess-$RANDOM$RANDOM}
+echo "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$sid\",\"model\":\"${model:-claude-default-model}\"}"
+# Two stream events of the same message (Claude Code repeats usage per content block) + one more.
+echo '{"type":"assistant","message":{"id":"msg_1","usage":{"input_tokens":10,"output_tokens":5,"cache_creation_input_tokens":1000,"cache_read_input_tokens":0},"content":[{"type":"text","text":"working on it"}]}}'
+echo '{"type":"assistant","message":{"id":"msg_1","usage":{"input_tokens":10,"output_tokens":20,"cache_creation_input_tokens":1000,"cache_read_input_tokens":0},"content":[{"type":"tool_use","name":"Bash","input":{"command":"make test"}}]}}'
+echo '{"type":"assistant","message":{"id":"msg_2","usage":{"input_tokens":3,"output_tokens":30,"cache_creation_input_tokens":200,"cache_read_input_tokens":5000},"content":[{"type":"text","text":"tests pass"}]}}'
+if [[ $prompt =~ SLEEP=([0-9]+) ]]; then sleep "${BASH_REMATCH[1]}"; fi
+# FAILONCE: fail the first time in this sandbox, succeed after (for resume tests)
+if [[ $prompt == *FAILONCE* && ! -e "$SB_HOME/.failed-once" ]]; then touch "$SB_HOME/.failed-once"; exit 1; fi
+if [[ $prompt == *FAIL* && $prompt != *FAILONCE* ]]; then
+  echo "{\"type\":\"result\",\"subtype\":\"error\",\"is_error\":true,\"num_turns\":1,\"duration_ms\":1000,\"total_cost_usd\":0.01,\"usage\":{\"input_tokens\":13,\"output_tokens\":50,\"cache_creation_input_tokens\":1200,\"cache_read_input_tokens\":5000},\"session_id\":\"$sid\"}"
+  exit 1
+fi
+branch=$(git rev-parse --abbrev-ref HEAD)
+seen=no; [[ -f local-only.txt ]] && seen=yes
+edit=no; grep -q "local edit" README.md && edit=yes
+echo "run $(date +%s%N) resume=${resume:-none}" >> work.txt
+# BIGFILE=N: also create an N MB file (like generated data). NOVERIFY: commit past the hooks.
+if [[ $prompt =~ BIGFILE=([0-9]+) ]]; then head -c "$((BASH_REMATCH[1] * 1048576))" /dev/urandom > generated.bin; fi
+if [[ $prompt == *NOVERIFY* ]]; then git add -A && git commit -qm "fake work" --no-verify && git push -q -u origin "$branch" || exit 1
+  echo '{"type":"result","subtype":"success","is_error":false,"num_turns":1,"usage":{}}'; exit 0; fi
+git add -A && git commit -qm "fake work"
+git push -q -u origin "$branch"
+if [[ $prompt != *NORESULT* ]]; then
+  {
+    echo "## Summary"
+    echo "- did the thing (resume=${resume:-none}, saw-untracked=$seen, saw-edit=$edit, prompt=${prompt:0:40})"
+    echo "## Branch"
+    echo "$branch"
+  } > "$SB_HOME/job/result.md"
+fi
+# Reviews: "REVIEW_FINDINGS:<text>" in the prompt -> last line "FINDINGS: <text>" in result.md
+if [[ $prompt =~ REVIEW_FINDINGS:([^$'\n']*) ]]; then echo "FINDINGS: ${BASH_REMATCH[1]}" >> "$SB_HOME/job/result.md"; fi
+[[ $prompt == *NOEVENT* ]] && exit 0
+# FAKE_CLAUDE_RESULT_FILE: emit that captured result event instead (its session id replaced).
+if [[ -n "${FAKE_CLAUDE_RESULT_FILE:-}" ]]; then jq -c --arg s "$sid" '.session_id = $s' "$FAKE_CLAUDE_RESULT_FILE"; exit 0; fi
+# modelUsage as Claude Code 2.1 reports it: one entry per model; the top-level usage counts only the
+# main model. SMALLTURN: one more entry for the SMALL model (ANTHROPIC_DEFAULT_HAIKU_MODEL), as a
+# subagent or background turn adds; NOMODELUSAGE: no breakdown (older Claude Code).
+mu="\"${model:-claude-default-model}\":{\"inputTokens\":1300,\"outputTokens\":85000,\"cacheReadInputTokens\":4100000,\"cacheCreationInputTokens\":120000,\"costUSD\":0.12}"
+if [[ $prompt == *SMALLTURN* ]]; then
+  mu+=",\"${ANTHROPIC_DEFAULT_HAIKU_MODEL:-claude-haiku}\":{\"inputTokens\":20000,\"outputTokens\":10000,\"cacheReadInputTokens\":100000,\"cacheCreationInputTokens\":0,\"costUSD\":0.05}"
+fi
+mus=",\"modelUsage\":{$mu}"; [[ $prompt == *NOMODELUSAGE* ]] && mus=""
+echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":3,\"duration_ms\":125000,\"total_cost_usd\":0.12,\"usage\":{\"input_tokens\":1300,\"output_tokens\":85000,\"cache_creation_input_tokens\":120000,\"cache_read_input_tokens\":4100000}$mus,\"session_id\":\"$sid\"}"

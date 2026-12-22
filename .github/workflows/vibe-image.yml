@@ -1,0 +1,95 @@
+# Builds ghcr.io/<owner>/vibe-image when mistral-vibe has a new release on PyPI. See images/README.md.
+# The logic is in images/vibe/*.sh, which also run locally.
+name: vibe-image
+
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "mistral-vibe release x.y.z (empty = the newest stable one)"
+        type: string
+        default: ""
+      force:
+        description: "Rebuild a version that is already published (its tag moves to a new digest); also for the first publish"
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: ["images/vibe/**"]
+
+permissions: {}
+
+env:
+  OWNER: ${{ github.repository_owner }}
+  # A push means the image's files changed: rebuild the current version.
+  REBUILD: ${{ github.event_name == 'push' || inputs.force == true }}
+
+# One run at a time, never cancelled half-way through a push.
+concurrency:
+  group: vibe-image
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    # Forks: only a manual run, unless they opt in with the repository variable VIBE_IMAGE_AUTO=true.
+    if: >-
+      github.repository == 'Pixelplanet/agent-pool' || github.event_name == 'workflow_dispatch'
+      || vars.VIBE_IMAGE_AUTO == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Decide what to build
+        id: plan
+        env:
+          VERSION: ${{ inputs.version }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          bash images/vibe/plan.sh > plan.out
+          tee -a "$GITHUB_OUTPUT" < plan.out
+          { echo '```'; cat plan.out; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      LOCAL_IMAGE: vibe-image:candidate
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        env:
+          SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
+          REVISION: ${{ github.sha }}
+        run: bash images/vibe/build.sh "$LOCAL_IMAGE" "$VERSION"
+      - name: Smoke test
+        run: bash images/vibe/smoke.sh "$LOCAL_IMAGE" "$VERSION" --upgrade "$VERSION"
+      # Only main publishes; a manual run on another branch stops after the smoke test.
+      # publish.sh plans again: the plan job's answer may be old when only this job is re-run.
+      - name: Publish
+        if: github.ref == 'refs/heads/main'
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          bash images/vibe/publish.sh "$LOCAL_IMAGE" "$VERSION"

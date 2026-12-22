@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(sbx *)",
+      "Bash(docker *)",
+      "Bash(sudo *)",
+      "Edit(/opt/agent-pool/**)",
+      "Edit(/etc/agent-pool/**)",
+      "Write(/opt/agent-pool/**)",
+      "Write(/etc/agent-pool/**)"
+    ]
+  }
+}

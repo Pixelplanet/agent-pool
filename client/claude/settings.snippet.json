@@ -1,0 +1,21 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(ap capacity)",
+      "Bash(ap list *)",
+      "Bash(ap start *)",
+      "Bash(ap wait *)",
+      "Bash(ap result *)",
+      "Bash(ap status *)",
+      "Bash(ap logs *)",
+      "Bash(ap fetch *)",
+      "Bash(ap followup *)",
+      "Bash(ap models)",
+      "Bash(ap models *)",
+      "Bash(ap providers)",
+      "Bash(ap agy)",
+      "Bash(ap codex)",
+      "Bash(ap vibe)"
+    ]
+  }
+}

@@ -1,0 +1,19 @@
+# systemd user unit for agentpool: writes /var/lib/agent-pool-dash/snapshot.json every 5 s for
+# the read-only dashboard container. No network listener. Installed by install.sh.
+[Unit]
+Description=agent-pool dashboard snapshot collector
+After=sbx-daemon.service
+
+[Service]
+Type=simple
+ExecStart=/opt/agent-pool/bin/agentpool-dash-collect
+Restart=always
+RestartSec=5
+UMask=0027
+Nice=10
+CPUQuota=50%
+MemoryMax=128M
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

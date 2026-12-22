@@ -1,0 +1,12 @@
+# systemd user unit for agentpool: resume waiting/queued jobs and chains (e.g. after a
+# reboot) and reap runners that died. Triggered by agent-pool-tick.timer.
+[Unit]
+Description=agent-pool housekeeping (resume waiting jobs, reap dead runners)
+After=sbx-daemon.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/agent-pool/bin/agentctl tick
+# Job runners this resumes must outlive this short-lived unit: on deactivation, only kill the
+# main process (already gone), never the runners left in the unit's cgroup.
+KillMode=process

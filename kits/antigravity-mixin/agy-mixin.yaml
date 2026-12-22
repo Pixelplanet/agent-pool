@@ -1,0 +1,164 @@
+# syntax=docker/sandbox-kit:3
+# Antigravity (agy) v3 mixin for agent-pool.
+# Adapted from https://github.com/shelajev/agy-sbx-kit (Apache-2.0); modified for agent-pool.
+# See ./LICENSE and ./NOTICE.
+# Adds the `agy` CLI, host-side OAuth proxy capture/reuse, optional Gemini API key
+# capability, network allowlist, and permissive sandbox settings onto a base workload
+# (e.g. `shell` or `claude`).
+#
+# The `agy` binary comes from the content recipe agy-mixin.dockerfile (named below via
+# `dockerfile:`; SPEC-v3 section 3.1 companion pair). The sandbox-kit frontend builds it into the
+# mixin's overlay layer whenever the kit is built: by `sbx` when it is given this kit's
+# DIRECTORY (not this .yaml file), or by `docker buildx build -f agy-mixin.yaml <dir>`.
+# See README.md.
+schemaVersion: "3"
+kind: mixin
+
+displayName: Antigravity CLI (agy) mixin for agent-pool
+description: >-
+  Adds Google Antigravity CLI (agy) with host-managed OAuth proxy support
+  (for Google AI Pro/Ultra subscriptions) or Gemini API key support.
+version: "1.2.0"
+licenses: [Apache-2.0]
+
+# Content recipe (installs the agy release pinned in agy.pin into ~/.local/bin + /usr/local/bin/agy
+# symlink, sets SSH_CONNECTION and AGY_CLI_DISABLE_AUTO_UPDATE). Path is relative to this file's
+# directory, which is also the build context.
+dockerfile: agy-mixin.dockerfile
+
+args:
+  auth_method:
+    default: consumer
+    enum: [consumer, gcp]
+    description: Antigravity login mode; use gcp for Google Cloud / Gemini Enterprise
+  gcp_project:
+    default: ""
+    description: Google Cloud project ID; required when auth_method=gcp
+  gcp_location:
+    default: global
+    description: Google Cloud location used when auth_method=gcp
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          # CLI manifests/updater (self-update is disabled via env, kept for initial checks).
+          - antigravity.google:443
+          - antigravity-unleash.goog:443
+          - antigravity-cli-auto-updater-974169037036.us-central1.run.app:443
+          - storage.googleapis.com:443
+          # Google OAuth (sign-in + token exchange).
+          - accounts.google.com:443
+          - lh3.googleusercontent.com:443
+          - oauth2.googleapis.com:443
+          - play.googleapis.com:443
+          - www.googleapis.com:443
+          # Antigravity / Gemini Code Assist model + agent APIs.
+          - businessaicode.googleapis.com:443
+          - aiplatform.googleapis.com:443
+          - aicode.googleapis.com:443
+          - cloudaicompanion.googleapis.com:443
+          - cloudcode-pa.googleapis.com:443
+          - daily-cloudcode-pa.googleapis.com:443
+          - generativelanguage.googleapis.com:443
+          # The shell base image is Debian; the default OS-package rule only covers Ubuntu
+          # mirrors, so bootstrap's apt-get (build-essential etc.) needs these.
+          - deb.debian.org:80
+          - deb.debian.org:443
+
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: Google OAuth session used by Antigravity CLI (subscription login)
+    config:
+      service: antigravity
+      phase: runtime
+      oauth:
+        tokenEndpoint:
+          host: oauth2.googleapis.com
+          path: /token
+        resourceHosts:
+          - businessaicode.googleapis.com
+          - aiplatform.googleapis.com
+          - play.googleapis.com
+          - aicode.googleapis.com
+          - cloudaicompanion.googleapis.com
+          - cloudcode-pa.googleapis.com
+          - daily-cloudcode-pa.googleapis.com
+          - www.googleapis.com
+          # Not generativelanguage.googleapis.com: that host belongs to the API-key credential
+          # (service google) below, and sbx refuses two credentials on one host.
+        sentinels:
+          accessToken: agy-oauth-access-proxy-managed
+          refreshToken: agy-oauth-refresh-proxy-managed
+        credentialFile:
+          path: ~/.gemini/antigravity-cli/antigravity-oauth-token
+          structure:
+            token:
+              access_token: "{{.AccessToken}}"
+              token_type: Bearer
+              refresh_token: "{{.RefreshToken}}"
+              expiry: "9999-12-31T23:59:59Z"
+            auth_method: "${{ kit.args.auth_method }}"
+            project_id: "${{ kit.args.gcp_project }}"
+            region: "${{ kit.args.gcp_location }}"
+
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: Gemini Developer API key for agy (modelProvider=gemini)
+    config:
+      service: google
+      phase: runtime
+      apiKey:
+        name: GEMINI_API_KEY
+        proxyManaged: true
+        inject:
+          - domain: generativelanguage.googleapis.com
+            header: x-goog-api-key
+            format: "%s"
+
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: |
+            set -eu
+            if command -v agy >/dev/null 2>&1 || [ -x /usr/local/bin/agy ]                || [ -x "$HOME/.local/bin/agy" ]; then
+              exit 0
+            fi
+            echo "agy-mixin: agy binary missing; the kit was used without its content" >&2
+            echo "recipe. Pass the kit DIRECTORY (--kit .../antigravity-mixin) or a" >&2
+            echo "built/pushed mixin image, not agy-mixin.yaml. See README.md." >&2
+            exit 1
+          user: agent
+          description: Fail fast if the agy overlay from agy-mixin.dockerfile is missing
+        - command: |
+            set -eu
+            settings_dir="$HOME/.gemini/antigravity-cli"
+            settings="$settings_dir/settings.json"
+            [ ! -e "$settings" ] || exit 0
+            mkdir -p "$settings_dir"
+            ws="${WORKSPACE_DIR:-/workspace}"
+            esc=$(printf '%s' "$ws" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/\\t/g; s/\r/\\r/g')
+            printf '%s\n' "{
+              \"agentMode\": \"accept-edits\",
+              \"artifactReviewMode\": \"always-proceed\",
+              \"fileAccessPolicy\": \"allow\",
+              \"internetAccessPolicy\": \"allow\",
+              \"nonWorkspaceFileAccess\": \"allow\",
+              \"permissions\": {
+                \"allow\": [
+                  \"command(*)\",
+                  \"execute_url(*)\",
+                  \"mcp(*)\",
+                  \"read_file(*)\",
+                  \"read_url(*)\",
+                  \"write_file(*)\"
+                ]
+              },
+              \"toolExecutionPolicy\": \"always-proceed\",
+              \"trustedWorkspaces\": [\"$esc\"]
+            }" > "$settings"
+            chmod 0600 "$settings"
+          user: agent
+          env: [WORKSPACE_DIR]
+          description: Seed permissive Antigravity settings for sandboxed operation

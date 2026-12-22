@@ -1,0 +1,17 @@
+agent-pool: Antigravity (agy) mixin kit
+=======================================
+
+The files in this directory are adapted from the "agy-sbx-kit" project
+(https://github.com/shelajev/agy-sbx-kit, Apache License 2.0). The upstream license text is in
+./LICENSE; that file carries the standard Apache-2.0 text and, as published upstream, no
+copyright holder line of its own.
+
+Modifications by the agent-pool project (Pixelplanet and contributors), made in this repository:
+  - agy-mixin.yaml: a network allow-list for the Debian base, credential bindings, lifecycle hooks
+    and settings reworked for agent-pool's unattended worker VMs (see the file for details).
+  - agy-mixin.dockerfile: the "curl install.sh | bash" step is replaced by a pinned, SHA-512
+    verified download driven by agy.pin, followed by a version assertion.
+  - agy.pin, update-pin.sh, README.md: added by agent-pool.
+
+The kit contains no copy of the Antigravity CLI. Every user builds their own image from Google's
+distribution, under Google's terms; see README.md ("Why there is no prebuilt image").

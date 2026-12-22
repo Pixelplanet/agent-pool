@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Fake curl for the provider catalog fetches (PROVIDER_HTTP_CMD in the tests): never any network.
+# Each call appends its argv (shell-quoted, one line) to $FAKE_HTTP_DIR/calls.log and its URL to
+# urls.log. The first line of $FAKE_HTTP_DIR/routes ("URL-SUBSTRING<TAB>STATUS<TAB>BODY-FILE") whose
+# substring occurs in the URL answers: the body goes to the -o file and -w prints the status. No
+# route: 404 with "{}". FAKE_HTTP_FAIL=1: exit 28 (timeout) and nothing written.
+# `-H @-` (the key header on stdin): auth.log gets "URL<TAB>Header-Name: scheme sha256=<hash of the
+# credential>", never the credential itself; a route whose 4th column is a sha256 answers only
+# requests carrying that credential (others: 401), like a server checking the key.
+set -euo pipefail
+d=${FAKE_HTTP_DIR:-${TMPDIR:-/tmp}/fake-http}; mkdir -p "$d"
+printf '%q ' "$@" >> "$d/calls.log"; echo >> "$d/calls.log"
+out="" fmt="" url="" stdin_hdr=false
+while (($#)); do case $1 in -o) out=$2; shift 2;; -w) fmt=$2; shift 2;; --url) url=$2; shift 2;;
+  -H) [[ "$2" == @- ]] && stdin_hdr=true; shift 2;;
+  --resolve|--proto|--max-redirs|--connect-timeout|--max-time|--max-filesize) shift 2;; *) shift;; esac; done
+echo "$url" >> "$d/urls.log"
+cred_sha=""
+if $stdin_hdr; then
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -n "$line" ]] || continue
+    hn=${line%%:*}; hv=${line#*:}; hv=${hv# }; scheme=""
+    [[ "$hv" == *" "* ]] && { scheme="${hv%% *} "; hv=${hv#* }; }
+    cred_sha=$(printf '%s' "$hv" | sha256sum | cut -d' ' -f1)
+    printf '%s\t%s: %ssha256=%s\n' "$url" "$hn" "$scheme" "$cred_sha" >> "$d/auth.log"
+  done
+fi
+[[ "${FAKE_HTTP_FAIL:-}" != 1 ]] || { echo "curl: (28) Operation timed out" >&2; exit 28; }
+code=404 body=""
+if [[ -f "$d/routes" ]]; then
+  while IFS=$'\t' read -r sub c f k; do
+    [[ -n "$sub" && "$url" == *"$sub"* ]] || continue
+    code=$c; body=$f
+    if [[ -n "${k:-}" && "$k" != "$cred_sha" ]]; then code=401; body=""; fi
+    break
+  done < "$d/routes"
+fi
+if [[ -n "$out" ]]; then if [[ -n "$body" ]]; then cp "$body" "$out"; else echo '{}' > "$out"; fi; fi
+[[ "$fmt" != *http_code* ]] || printf '%s' "$code"

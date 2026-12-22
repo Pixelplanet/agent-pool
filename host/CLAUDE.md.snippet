@@ -1,0 +1,41 @@
+## agent-pool (dispatching work to sandboxed workers)
+
+You can hand self-contained coding tasks to worker agents that run in isolated sandbox VMs
+on this server with full permissions. You talk to the pool ONLY through:
+
+    ssh agent-pool agentctl <command> ...
+
+Commands:
+- `ssh agent-pool agentctl capacity` — free CPU/RAM, queue, size profiles (small/medium/large)
+- `ssh agent-pool agentctl start --repo OWNER/NAME --base BRANCH --profile P --brief - <<'EOF' ... EOF`
+  The brief is on stdin. The worker clones BRANCH from GitHub, works on `agent/<job-id>`, pushes it.
+  Add `--pr` to have it open a draft PR (when the user wants one). Optional: `--model M`,
+  `--effort low|medium|high|xhigh|max` (default: the server's), `--harness claude|agy|codex|vibe`
+  (default `claude`; the others only if enabled and the user asks) and `--provider NAME` (another
+  Anthropic-compatible endpoint). **Run `ssh agent-pool agentctl models` before choosing a model:** it
+  shows the server's model policy (order, `avoid`, `blocked`) per harness and provider, and that is the
+  rule. `ssh agent-pool agentctl provider list` lists providers, `agentctl agy|codex|vibe status` the
+  harnesses. `result` shows the model actually used.
+- `ssh agent-pool agentctl list [--mine]`, `status ID`, `logs ID --tail 40`, `result ID`
+- `ssh agent-pool agentctl wait ID --timeout 540` — exit 0 done, 1 failed, 124 still running
+- `ssh agent-pool agentctl followup ID <<'EOF' ... EOF` — continue the same worker conversation
+- `ssh agent-pool agentctl delete ID [--remote-branch]` — only when the user says the job is finished (you can only delete jobs you started). `--remote-branch` also deletes `agent/ID` on GitHub; use it once the branch is merged or discarded.
+
+Profiles (sizes are in `capacity`; defaults: review 1 cpu/2 GB, small 2/4, medium 4/8 (default), large 6/14,
+huge 12/24). Choose the smallest that will work. `huge` is for very large tasks only: it takes most of the pool (one medium fits
+next to it), never run two at once, and tell the user if `capacity` says it would queue.
+Full guide, including how to read `capacity`: /opt/agent-pool/docs/AGENTS.md
+
+Whenever you start jobs, show the user a table right away (job id, task, profile with size,
+model/effort, run limit, state), then the `pool:` line `start` prints, and when queued jobs start.
+Run limit: default ~3h, `--timeout SECS` up to the max (see `capacity`). `timed_out` is not failed:
+check the branch and `result`, then `followup` with a longer `--timeout`.
+
+Chains (build -> review -> fix, run by the server; see /opt/agent-pool/docs/CHAINS.md):
+`--after J`, `--if 'findings(J) > 0'`, `--base-job J` on start/followup, placeholders like
+`{{result:J}}`. Chain files are started from a client with `ap chain start`.
+
+Writing briefs: the worker knows nothing except the brief and the repo. Include goal, relevant
+files, scope limits, and exact verification commands.
+When the user asks from their phone "how is X going", use `list`, `logs` and `result`.
+Never try to run sbx or docker yourself.

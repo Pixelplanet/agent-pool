@@ -1,0 +1,21 @@
+# gitleaks configuration (https://github.com/gitleaks/gitleaks): scan the tree with
+#   gitleaks dir . --config .gitleaks.toml
+# The test suite plants FAKE keys on purpose, to prove that real ones never reach logs, argv, the
+# snapshot or a VM (tests/test.sh, the secret-hygiene sections) and to replay captured failures.
+# Only those fakes are allowed here, and only under tests/: a key-shaped string anywhere else is a finding.
+title = "agent-pool"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fake test keys (sk-TESTSECRET..., sk-p4testkey-4242, sk-vibe-TESTKEY-..., sk-*-0001 style) and fake leak strings, in the tests only"
+condition = "AND"
+paths = ['''^tests/''']
+regexes = [
+  '''^sk-[A-Za-z0-9]+(-[A-Za-z0-9]+)*$''',   # sk-TESTSECRET, sk-p4wrongkey-0000, sk-orx-key-0003, sk-vibe-TESTKEY-0123...
+  '''^(sk-)?(LEAKEDKEY|TESTSECRET|abcdef)[A-Za-z0-9]*$''',
+  '''^(agentpool|agent-pool)-[a-z0-9-]*$''',       # placeholders and sentinels (agentpool-provider-NAME, ...)
+  '''^proxy-managed$''',
+  '''^[A-Za-z0-9_-]*(sentinel|SENTINEL)[A-Za-z0-9_-]*$''',
+]

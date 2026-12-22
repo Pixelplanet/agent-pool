@@ -1,0 +1,30 @@
+# systemd user unit for agentpool: apply a model policy saved from the dashboard. Started by
+# agent-pool-policy.path. `agentctl models apply-inbox` moves the request out of the inbox,
+# validates it against the root config and the base revision, applies it (by=dashboard) and
+# writes /var/lib/agent-pool-dash/policy-result.json for the page. Installed by install.sh.
+#
+# Hardening note: this is a user unit, so options that need a mount or network namespace
+# (ProtectSystem=, ReadWritePaths=, PrivateTmp=, PrivateNetwork=) are left out: in user units
+# they need unprivileged user namespaces, which Ubuntu 24.04 restricts via AppArmor, and the
+# unit would fail to start. The options below use seccomp and cgroups only, which work here.
+[Unit]
+Description=agent-pool: apply the dashboard's model policy request
+
+[Service]
+Type=oneshot
+ExecStart=/opt/agent-pool/bin/agentctl models apply-inbox
+TimeoutStartSec=120
+UMask=0027
+Nice=5
+MemoryMax=64M
+TasksMax=32
+NoNewPrivileges=yes
+# no network: only local (unix) sockets, e.g. for user lookups and the journal
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

@@ -1,0 +1,78 @@
+# Builds YOUR OWN private Antigravity (agy) kit and pushes it to YOUR OWN private Docker Hub repository.
+# Inert (green, with a note in the summary) unless the repository variable DOCKERHUB_USERNAME and the
+# secret DOCKERHUB_TOKEN are set. Google's terms do not allow redistributing agy, so this workflow must
+# never expose the binary: no artifacts, no GitHub Actions cache, no other registry, and no push unless
+# Docker Hub confirms that the repository exists and is private (kits/antigravity-mixin/ci/hub-guard.sh).
+# Setup: kits/antigravity-mixin/README.md, "Route 2b".
+name: agy kit (private)
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild and push even if the tag already exists
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - "kits/antigravity-mixin/**"
+      - ".github/workflows/agy-kit.yml"
+
+permissions: {}
+
+concurrency:
+  group: agy-kit
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+      AGY_KIT_REPO: ${{ vars.AGY_KIT_REPO }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Is a Docker Hub account configured?
+        id: config
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: bash kits/antigravity-mixin/ci/agy-kit.sh config
+
+      # Only in this checkout; the committed pin does not change.
+      - name: Pin the newest agy release
+        if: steps.config.outputs.configured == 'true'
+        run: bash kits/antigravity-mixin/update-pin.sh
+
+      - name: Check the repository is private and decide whether to build
+        id: plan
+        if: steps.config.outputs.configured == 'true'
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          FORCE: ${{ inputs.force }}
+        run: bash kits/antigravity-mixin/ci/agy-kit.sh plan
+
+      # The docker-container driver writes the kit manifest as built. Created with the CLI rather than
+      # docker/setup-buildx-action, which would also use the Actions cache (for the buildx binary).
+      - name: Create a builder
+        if: steps.plan.outputs.build == 'true'
+        run: docker buildx create --name agy-kit --driver docker-container --use
+
+      - name: Smoke-test the recipe (no credentials, no push)
+        if: steps.plan.outputs.build == 'true'
+        run: bash kits/antigravity-mixin/ci/agy-kit.sh smoke
+
+      - name: Check again that the repository is private, then build and push the kit
+        if: steps.plan.outputs.build == 'true'
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          AGY_KIT_TAG: ${{ steps.plan.outputs.tag }}
+        run: bash kits/antigravity-mixin/ci/agy-kit.sh push

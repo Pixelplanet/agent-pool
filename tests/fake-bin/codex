@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Fake Codex CLI for tests, modelled on codex-cli 0.175.0 as probed in an sbx codex VM
+# (tests/fixtures/codex/*.jsonl): `exec --json` JSONL events, `exec ... resume ID -`,
+# `debug models [--bundled]`, `login status`.
+# Each invocation is appended to $SB_HOME/codex-args (and $FAKE_DIR/codex-args if set); the prompt
+# of the latest exec goes to codex-stdin (all prompts: codex-prompts.log).
+# Env: FAKE_CODEX_FAIL=auth|rate|turn (FAKE_CODEX_RATE_MSG: the usage-limit message), FAKE_CODEX_RESUME_FAIL=1, FAKE_CODEX_DIRTY=1,
+#      FAKE_CODEX_WARN=1 (retry + warning events before a good turn), FAKE_CODEX_MODELS_FAIL=1,
+#      FAKE_CODEX_LOGIN=N (exit code of `login status`), FAKE_CODEX_REPLAY=FILE (print a captured
+#      JSONL stream instead, exit ${FAKE_CODEX_REPLAY_RC:-1}). Prompt keywords: SLEEP=N, NORESULT.
+# Usage is cumulative per thread (as codex reports it), see the end.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+FIX="$HERE/../fixtures/codex"
+LOGD=${SB_HOME:-$HOME}
+mkdir -p "$LOGD"
+printf '%s\n' "$*" >> "$LOGD/codex-args"
+[[ -z "${FAKE_DIR:-}" ]] || printf '%s\n' "$*" >> "$FAKE_DIR/codex-args"
+
+case "${1:-}" in
+  debug)
+    [[ "${2:-}" == models ]] || { echo "fake codex: unsupported $*" >&2; exit 2; }
+    if [[ " $* " == *" --bundled "* ]]; then cat "$FIX/debug-models.json"; exit 0; fi
+    [[ -z "${FAKE_CODEX_MODELS_FAIL:-}" ]] || { echo "error: could not refresh models" >&2; exit 1; }
+    cat "$FIX/debug-models.json"; exit 0;;
+  login)
+    echo "API key configured - ***"
+    echo "Authentication is checked when you send a request." >&2
+    exit "${FAKE_CODEX_LOGIN:-0}";;
+  exec) shift;;
+  *) echo "fake codex: unsupported $*" >&2; exit 2;;
+esac
+
+cdir="" ofile="" model="" resume="" seen_resume=false json=false
+cfgs=()
+while (($#)); do case $1 in
+  --json) json=true; shift;;
+  --dangerously-bypass-approvals-and-sandbox|--skip-git-repo-check) shift;;
+  -C) $seen_resume && { echo "error: unexpected argument '-C' found" >&2; exit 2; }; cdir=$2; shift 2;;
+  -c) cfgs+=("$2"); shift 2;;
+  -o) ofile=$2; shift 2;;
+  -m) model=$2; shift 2;;
+  resume) seen_resume=true; resume=$2; shift 2;;
+  -) shift;;
+  *) echo "error: unexpected argument '$1' found" >&2; exit 2;;
+esac; done
+$json || { echo "fake codex: only --json is modelled" >&2; exit 2; }
+prompt=$(cat)
+printf '%s' "$prompt" > "$LOGD/codex-stdin"
+{ echo "=== exec model=${model:-none} resume=${resume:-none} cfg=${cfgs[*]:-none}"; printf '%s\n' "$prompt"; } >> "$LOGD/codex-prompts.log"
+[[ -z "$cdir" ]] || cd "$cdir"
+
+if [[ -n "$resume" && -n "${FAKE_CODEX_RESUME_FAIL:-}" ]]; then
+  echo "Error: no rollout found for thread id $resume" >&2; exit 1
+fi
+if [[ -n "$resume" ]]; then tid=$resume
+else n=$(( $(cat "$LOGD/.codex-threads" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$LOGD/.codex-threads"; tid="th-$n"; fi
+used=${model:-gpt-6.2-sol}
+rd="$HOME/.codex/sessions/2026/12/12"; mkdir -p "$rd"
+jq -cn --arg m "$used" '{type: "turn_context", payload: {model: $m, cwd: "/home/agent/workspace/repo"}}' >> "$rd/rollout-2026-12-12T10-00-00-$tid.jsonl"
+
+if [[ -n "${FAKE_CODEX_REPLAY:-}" ]]; then cat "$FAKE_CODEX_REPLAY"; exit "${FAKE_CODEX_REPLAY_RC:-1}"; fi
+echo "{\"type\":\"thread.started\",\"thread_id\":\"$tid\"}"
+echo '{"type":"turn.started"}'
+case "${FAKE_CODEX_FAIL:-}" in
+  auth)
+    for i in 1 2 3 4 5; do
+      echo "{\"type\":\"error\",\"message\":\"Reconnecting... $i/5 (unexpected status 401 Unauthorized: Your authentication token has expired. Please try refreshing it., auth error code: token_expired)\"}"
+    done
+    echo '{"type":"error","message":"unexpected status 401 Unauthorized: Your authentication token has expired. Please try refreshing it., auth error code: token_expired"}'
+    echo '{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized: Your authentication token has expired. Please try refreshing it., auth error code: token_expired"}}'
+    exit 1;;
+  rate)
+    jq -cn --arg m "${FAKE_CODEX_RATE_MSG:-You have hit your usage limit. Try again later (429 Too Many Requests).}" '{type: "turn.failed", error: {message: $m}}'
+    exit 1;;
+  turn)
+    echo '{"type":"turn.failed","error":{"message":"stream disconnected before completion: simulated codex failure"}}'
+    exit 1;;
+esac
+if [[ -n "${FAKE_CODEX_WARN:-}" ]]; then
+  echo '{"type":"error","message":"Reconnecting... 1/5 (stream disconnected before completion)"}'
+  echo '{"type":"item.completed","item":{"id":"item_w","type":"error","message":"This session was recorded with model `gpt-6.2-sol` but is resuming with `gpt-5.5`."}}'
+fi
+# Like codex-cli: turn.completed carries the THREAD's running total (a resumed thread starts from
+# the total recorded for it), each turn adding 1000 in (400 cached) / 200 out / 50 reasoning. The
+# total is also written to the rollout file as a token_count event once the model has answered
+# (before SLEEP), so a turn killed later still counts in the thread's total.
+k=$(( $(cat "$LOGD/.codex-turns-$tid" 2>/dev/null || echo 0) + 1 )); echo "$k" > "$LOGD/.codex-turns-$tid"
+jq -cn --argjson k "$k" '{type: "event_msg", payload: {type: "token_count", info: {total_token_usage: {input_tokens: (1000 * $k), cached_input_tokens: (400 * $k), output_tokens: (200 * $k), reasoning_output_tokens: (50 * $k), total_tokens: (1200 * $k)}}}}' \
+  >> "$rd/rollout-2026-12-12T10-00-00-$tid.jsonl"
+if [[ $prompt =~ SLEEP=([0-9]+) ]]; then sleep "${BASH_REMATCH[1]}"; fi
+echo '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"working on it"}}'
+echo '{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"bash -lc '"'"'make test'"'"'","aggregated_output":"ok","exit_code":0,"status":"completed"}}'
+
+wrapup=false; [[ "$prompt" == "(agent-pool) The run ended with uncommitted changes"* ]] && wrapup=true
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  branch=$(git rev-parse --abbrev-ref HEAD)
+  echo "codex run $(date +%s%N) thread=$tid" >> codex-work.txt
+  git add -A && git commit -qm "fake codex work"
+  git push -q -u origin "$branch"
+  echo "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_2\",\"type\":\"file_change\",\"changes\":[{\"path\":\"codex-work.txt\",\"kind\":\"update\"}],\"status\":\"completed\"}}"
+  if [[ -n "${FAKE_CODEX_DIRTY:-}" ]] && ! $wrapup; then echo "left over" > codex-dirty.txt; fi
+else branch="(no repo)"; fi
+msg="codex did the thing (thread=$tid, resume=${resume:-none})"
+if [[ $prompt != *NORESULT* && -d "$LOGD/job" ]]; then
+  { echo "## Summary"; echo "- $msg"; echo "## Branch"; echo "$branch"; } > "$LOGD/job/result.md"
+fi
+[[ -z "$ofile" ]] || printf '%s\n' "$msg" > "$ofile"
+echo "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_3\",\"type\":\"agent_message\",\"text\":\"$msg\"}}"
+echo "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":$((1000 * k)),\"cached_input_tokens\":$((400 * k)),\"cache_write_input_tokens\":0,\"output_tokens\":$((200 * k)),\"reasoning_output_tokens\":$((50 * k))}}"

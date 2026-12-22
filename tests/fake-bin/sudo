@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Fake sudo for the fake sandbox: just runs the command (supports VAR=value prefixes).
+exec env "$@"

@@ -1,0 +1,2 @@
+# LF line endings, also when cloned on Windows (the other files here are covered by the root .gitattributes).
+Dockerfile text eol=lf

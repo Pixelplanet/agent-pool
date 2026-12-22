@@ -1,0 +1,46 @@
+# Example cross-vendor chain: build with Claude, review with Antigravity (agy), fix with Claude.
+# Requires AGY_ENABLED=on in /etc/agent-pool/config.
+# Usage: ap chain start examples/cross-vendor-review.yaml
+
+name: cross-vendor-review
+description: Build with Claude, review with Gemini (agy), fix with Claude
+steps:
+  build:
+    description: Implement the change with Claude
+    profile: medium
+    harness: claude
+    model: sonnet
+    effort: high
+    brief: |
+      Implement the requested change and run the project's tests.
+      Commit and push your branch, and summarize what changed in result.md.
+
+  review:
+    description: Cross-vendor review of the change with Gemini
+    after: build
+    base_job: build
+    profile: review
+    harness: agy
+    brief: |
+      Review the changes {{base:build}}..{{branch:build}} in this repository (read only,
+      do not push). Diffstat:
+      {{diffstat:build}}
+
+      Check correctness, edge cases, tests, and security.
+      End result.md with exactly one line:
+      FINDINGS: none
+      or
+      FINDINGS: <total> (high <n>, medium <n>, low <n>)
+
+  fix:
+    description: Fix what the Gemini review found
+    followup_of: build
+    fresh: true
+    after: review
+    if: findings(review) > 0
+    model: sonnet
+    message: |
+      An independent reviewer (Antigravity) found:
+      {{result:review}}
+
+      Check each finding, fix what holds, run tests, push, and update result.md.

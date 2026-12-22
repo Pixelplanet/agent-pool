@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Fake dpkg-query -W -f='${Status}' PKG: "installed" if PKG is listed in $SB_HOME/installed.
+pkg=${!#}
+if grep -qx "$pkg" "${SB_HOME:?}/installed" 2>/dev/null; then printf 'install ok installed'; else exit 1; fi

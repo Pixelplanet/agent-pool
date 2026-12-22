@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Minimal fake of the `sbx` CLI for tests. Each sandbox is a directory; paths
+# under /home/agent are rewritten into it. https://github.com/X is mapped to
+# local bare repos under $FAKE_REMOTES.
+set -euo pipefail
+: "${FAKE_SBX_DIR:?}" "${FAKE_REMOTES:?}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+echo "sbx $*" >> "$FAKE_SBX_DIR/calls.log"
+
+# Global flags before the command (sbx --no-input create ...).
+while [[ "${1:-}" == --no-input ]]; do shift; done
+cmd=$1; shift
+case $cmd in
+  create)
+    name="" cpus=0 mem=0 agent="" raw_args="$*"; while (($#)); do case $1 in
+      --name) name=$2; shift 2;; --cpus) cpus=$2; shift 2;; --memory) mem=$2; shift 2;;
+      -t|--env-file|-e|--kit|--kit-arg) shift 2;;
+      --no-progress) shift;; -*) shift;; *) agent=$1; shift;; esac; done
+    [[ -n "$name" && ! -d "$FAKE_SBX_DIR/$name" ]] || { echo "create failed" >&2; exit 1; }
+    mkdir -p "$FAKE_SBX_DIR/$name/home/agent"; echo stopped > "$FAKE_SBX_DIR/$name/state"
+    echo "$cpus ${mem%g}" > "$FAKE_SBX_DIR/$name/size"
+    echo "${agent:-claude}" > "$FAKE_SBX_DIR/$name/agent"
+    printf '%s\n' "$raw_args" > "$FAKE_SBX_DIR/$name/create-args";;
+  exec)
+    envs=(); wd=""
+    while [[ $1 == -* ]]; do case $1 in -e) envs+=("$2"); shift 2;; -w) wd=$2; shift 2;; -i|-t|-it) shift;; *) shift;; esac; done
+    name=$1; shift
+    root="$FAKE_SBX_DIR/$name"; [[ -d "$root" ]] || { echo "no such sandbox" >&2; exit 125; }
+    echo running > "$root/state"
+    args=(); for a in "$@"; do args+=("${a//\/home\/agent/$root/home/agent}"); done
+    [[ -n "$wd" ]] && cd "${wd//\/home\/agent/$root/home/agent}"
+    export HOME="$root/home/agent" SB_HOME="$root/home/agent" PATH="$HERE:$PATH" APT_CONF_D="$root/etc/apt/apt.conf.d"
+    mkdir -p "$APT_CONF_D"
+    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$FAKE_REMOTES/.insteadOf" GIT_CONFIG_VALUE_0="https://github.com/"
+    for e in "${envs[@]}"; do export "${e?}"; done
+    [[ -z "${FAKE_SBX_EXEC_FAIL:-}" || " ${args[*]} " != *"$FAKE_SBX_EXEC_FAIL"* ]] || { echo "fake sbx: injected exec failure" >&2; exit 1; }
+    exec "${args[@]}";;
+  stop) sleep "${FAKE_SBX_STOP_DELAY:-0}"   # a real VM takes a few seconds to stop
+        for n in "$@"; do [[ -d "$FAKE_SBX_DIR/$n" ]] && echo stopped > "$FAKE_SBX_DIR/$n/state"; done; true;;
+  rm)   for n in "$@"; do [[ $n == -* ]] || rm -rf "${FAKE_SBX_DIR:?}/$n"; done;;
+  secret) # custom and service secrets (value comes from stdin)
+    # $FAKE_SBX_DIR/secrets: "host placeholder" / "service NAME" lines (what `secret ls` shows);
+    # $FAKE_SBX_DIR/secret-store: "placeholder<TAB>value" - the fake proxy's store, the one place a key
+    # may end up (the secret-hygiene test checks that). set-custom creates or updates (same placeholder:
+    # the value is replaced, as in real sbx).
+    if [[ "${1:-}" == set-custom ]]; then
+      host="" ph=""; while (($#)); do case $1 in --host) host=$2; shift 2;; --placeholder) ph=$2; shift 2;; *) shift;; esac; done
+      val=$(cat); [[ -n "$val" ]] || { echo "error: empty secret" >&2; exit 1; }
+      [[ -z "${FAKE_SBX_SECRET_FAIL:-}" ]] || { echo "error: store failed" >&2; exit 1; }
+      touch "$FAKE_SBX_DIR/secrets" "$FAKE_SBX_DIR/secret-store"
+      grep -vxF "$host $ph" "$FAKE_SBX_DIR/secrets" > "$FAKE_SBX_DIR/secrets.tmp" || true; mv "$FAKE_SBX_DIR/secrets.tmp" "$FAKE_SBX_DIR/secrets"
+      awk -F'\t' -v p="$ph" '$1 != p' "$FAKE_SBX_DIR/secret-store" > "$FAKE_SBX_DIR/secret-store.tmp" || true; mv "$FAKE_SBX_DIR/secret-store.tmp" "$FAKE_SBX_DIR/secret-store"
+      printf '%s\t%s\n' "$ph" "$val" >> "$FAKE_SBX_DIR/secret-store"
+      echo "$host $ph" >> "$FAKE_SBX_DIR/secrets"
+    elif [[ "${1:-}" == rm ]]; then
+      shift; ph="" svc=""; while (($#)); do case $1 in --placeholder) ph=$2; shift 2;; -f|--force) shift;; *) svc=$1; shift;; esac; done
+      touch "$FAKE_SBX_DIR/secrets" "$FAKE_SBX_DIR/secret-store"
+      if [[ -n "$ph" ]]; then
+        awk -v p="$ph" '$2 != p' "$FAKE_SBX_DIR/secrets" > "$FAKE_SBX_DIR/secrets.tmp" || true
+        awk -F'\t' -v p="$ph" '$1 != p' "$FAKE_SBX_DIR/secret-store" > "$FAKE_SBX_DIR/secret-store.tmp" || true
+        mv "$FAKE_SBX_DIR/secret-store.tmp" "$FAKE_SBX_DIR/secret-store"
+      else
+        grep -vxF "service $svc" "$FAKE_SBX_DIR/secrets" > "$FAKE_SBX_DIR/secrets.tmp" || true
+      fi
+      mv "$FAKE_SBX_DIR/secrets.tmp" "$FAKE_SBX_DIR/secrets"
+    elif [[ "${1:-}" == set ]]; then
+      svc=${2:-}; [[ -n "$svc" ]] || { echo "fake sbx: missing service" >&2; exit 1; }
+      val=$(cat); [[ -n "$val" ]] || { echo "error: empty secret" >&2; exit 1; }
+      echo "service $svc" >> "$FAKE_SBX_DIR/secrets"
+    elif [[ "${1:-}" == ls ]]; then
+      [[ -z "${FAKE_SBX_SECRET_LS_FAIL:-}" ]] || { echo "error: daemon not responding" >&2; exit 1; }
+      # The shape of real sbx 0.54 `secret ls --json`: service rows in .secrets, custom secrets in
+      # .custom_secrets ({scope, targets, placeholder, secret}, no name). FAKE_SBX_OPENAI=oauth|apikey
+      # adds the global openai row.
+      { case "${FAKE_SBX_OPENAI:-}" in
+          oauth)  echo '{"k":"s","v":{"scope":"global","type":"service","name":"openai","secret":"(oauth configured)"}}';;
+          apikey) echo '{"k":"s","v":{"scope":"global","type":"service","name":"openai","secret":"(stored)"}}';;
+        esac
+        [[ -f "$FAKE_SBX_DIR/secrets" ]] && while read -r a b; do
+          if [[ "$a" == service ]]; then jq -cn --arg n "$b" '{k: "s", v: {scope: "global", type: "service", name: $n, secret: "(stored)"}}'
+          else jq -cn --arg h "$a" --arg p "$b" '{k: "c", v: {scope: "global", targets: [$h], placeholder: $p, secret: "(stored)"}}'; fi
+        done < "$FAKE_SBX_DIR/secrets"
+        true
+      } | jq -s '{secrets: map(select(.k == "s") | .v), custom_secrets: map(select(.k == "c") | .v), shadowed_services: [], env_only_count: 0}'
+    else
+      echo "fake sbx: unsupported secret $*" >&2; exit 1
+    fi;;
+  policy) # every call is logged; network allow rules are kept like `sbx policy ls --json` shows them
+    echo "$*" >> "$FAKE_SBX_DIR/policy"
+    R="$FAKE_SBX_DIR/rules.json"; [[ -f "$R" ]] || echo '{"rules":[]}' > "$R"
+    case "${1:-} ${2:-}" in
+      "allow network")
+        shift 2; scope=global; while [[ "${1:-}" == --* ]]; do [[ "$1" == --sandbox ]] && { scope="sandbox:$2"; shift; }; shift; done
+        [[ -z "${FAKE_SBX_POLICY_FAIL:-}" ]] || { echo "error: policy failed" >&2; exit 1; }
+        id=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || printf '%08x-0000-4000-8000-%012x' "$RANDOM$RANDOM" "$RANDOM")
+        jq --arg id "$id" --arg h "$1" --arg s "$scope" '.rules += [{id: $id, name: $id, policy_id: "local", scope: $s, decision: "allow",
+          resources: [$h], origin: "local", layer: "local", editable: true, provenance: {created_via: "added"}}]' "$R" > "$R.tmp" && mv "$R.tmp" "$R"
+        echo "Added rule $id to policy local (scope: $scope): $1 [tcp]";;
+      "ls --json") cat "$R";;
+      "rm network")
+        shift 2; id=""; while (($#)); do [[ "$1" == --id ]] && { id=$2; shift; }; shift; done
+        jq -e --arg id "$id" 'any(.rules[]; .id == $id)' "$R" >/dev/null || { echo "error: no rule $id" >&2; exit 1; }
+        jq --arg id "$id" '.rules |= map(select(.id != $id))' "$R" > "$R.tmp" && mv "$R.tmp" "$R";;
+    esac;;
+  login)
+    # Mimics sbx 0.54.1: --password-stdin fails whenever a terminal is involved
+    # (any std fd is a tty, or there is a controlling terminal).
+    if [[ -t 0 || -t 1 || -t 2 ]] || { : </dev/tty; } 2>/dev/null; then
+      echo "error: password from stdin is empty" >&2; exit 1
+    fi
+    tok=$(cat)
+    [[ -n "$tok" ]] || { echo "error: password from stdin is empty" >&2; exit 1; }
+    [[ "$tok" != bad* ]] || { echo "error: invalid Docker credentials" >&2; exit 1; }
+    # Daemon down: exits 0 but stores nothing (seen on the real server).
+    [[ -n "${FAKE_SBX_NO_DAEMON:-}" ]] && exit 0
+    printf '%s' "$tok" > "$FAKE_SBX_DIR/login";;
+  ls)
+    if [[ -n "${FAKE_SBX_REQUIRE_LOGIN:-}" && ! -f "$FAKE_SBX_DIR/login" ]]; then
+      echo "error: not signed in" >&2; exit 1
+    fi
+    if [[ "${1:-}" == --json ]]; then
+      for d in "$FAKE_SBX_DIR"/*/; do
+        [[ -f "$d/state" ]] || continue
+        read -r c m < "$d/size" 2>/dev/null || { c=0; m=0; }
+        ag=$(cat "$d/agent" 2>/dev/null || echo claude)
+        jq -n --arg n "$(basename "$d")" --arg s "$(cat "$d/state")" --arg ag "$ag" --argjson c "${c:-0}" --argjson m "${m:-0}" \
+          --arg id "$(cat "$d/id" 2>/dev/null || echo 00000000-fake)" \
+          '{name: $n, id: $id, agent: $ag, status: $s, cpus: $c, memory: "\($m)g", memory_mib: ($m * 1024), created_at: "2026-01-01T00:00:00Z"}'
+      done | jq -s .
+    else
+      for d in "$FAKE_SBX_DIR"/*/; do [[ -d "$d" ]] && basename "$d"; done; true
+    fi;;
+  *) echo "fake sbx: unsupported $cmd" >&2; exit 1;;
+esac

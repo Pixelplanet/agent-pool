@@ -1,0 +1,42 @@
+# agent-pool compile cache: Redis in RAM for sccache (Rust). Started by install.sh when the config
+# sets WORKER_SCCACHE=on; reachable only from this host and its sandboxes: it has a fixed address
+# on its own network and publishes no port (the sbx proxy on the host connects to it directly;
+# the address is allowed in the sbx network policy). Holds compiled crates, nothing secret; it evicts
+# the least recently used entries when full and starts empty after a reboot.
+# The network is in 198.18.0.0/15 (reserved for network testing): docker0's 172.17.0.0/16 can't
+# be used, because a sandbox VM may get an address there and would then reach itself.
+name: agent-pool-cache
+services:
+  redis:
+    image: redis:7.4-alpine
+    # The password comes in via stdin as config, so it never shows in the process list.
+    command:
+      - sh
+      - -c
+      - >-
+        printf 'requirepass %s\n' "$$SCCACHE_REDIS_PASSWORD" | exec redis-server -
+        --port ${SCCACHE_PORT:-6379} --save '' --appendonly no --maxmemory ${SCCACHE_MEM_GB:-4}gb --maxmemory-policy allkeys-lru
+    environment:
+      SCCACHE_REDIS_PASSWORD: ${SCCACHE_REDIS_PASSWORD:?set in /etc/agent-pool/sccache.env (install.sh creates it)}
+    networks:
+      cache:
+        ipv4_address: ${SCCACHE_IP:-198.18.77.2}
+    read_only: true
+    tmpfs:
+      - /data
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${SCCACHE_MEM_LIMIT:-4608m}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -p ${SCCACHE_PORT:-6379} -a \"$$SCCACHE_REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+
+networks:
+  cache:
+    ipam:
+      config:
+        - subnet: ${SCCACHE_SUBNET:-198.18.77.0/29}

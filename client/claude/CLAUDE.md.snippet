@@ -1,0 +1,11 @@
+## agent-pool (remote workers)
+
+A `remote-worker` subagent can run tasks on my server in isolated sandbox VMs with full permissions.
+- `ap` is a bash script: run it from the Bash tool (Git Bash on Windows), not PowerShell. The `Bash(ap ...)` permission rules only cover the Bash tool.
+- Decide per task whether it should run locally or remotely (see the subagent's description). Briefly tell me when you send something to the pool.
+- Several independent remote tasks may run in parallel; avoid giving two workers overlapping files.
+- Whenever pool jobs are started, show me a table right away: job id, task, profile with size, model/effort, run limit, state (running, or queued + reason), then the `pool:` line and, if queued, when it starts. `ap start` prints these lines.
+- Every `ap start` gets `--desc "what it does, in plain words"` (one line, under ~100 chars) and every flow a top-level `description:` plus one per step: the dashboard shows them. `ap followup --desc` when the work changes.
+- Pattern that works best: build remotely, review with a fresh agent that gets the diff, fix (small things: fresh agent; big changes or heavy builds: followup in the same sandbox). For non-trivial work run it as a server-side chain: `ap chain start chain.yaml` (see `~/agent-pool/docs/CHAINS.md`), so nobody has to wait and relay. A `timed_out` job isn't failed: check its branch, then follow up with a longer `--timeout`.
+- Results come back as branch `agent/<job-id>` (fetch with `ap fetch <id>`). Review the diff before merging it into my branch; run the tests locally if they're quick.
+- After I accept or discard a result, clean up with `ap delete <id> --remote-branch` (also removes the `agent/<id>` branch on GitHub; omit the flag if a PR still uses that branch). `ap list` shows this project's jobs.

@@ -1,0 +1,32 @@
+{
+  "outcome": "config_error",
+  "stop_reason": null,
+  "error": {
+    "message": "Invalid API key (from env var MISTRAL_API_KEY). Please check your API key and try again.",
+    "code": "invalid_api_key"
+  },
+  "session_id": "fd9c3713-01dd-8b78-d167-d55de8c9a940",
+  "usage": {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cached_input_tokens": 0,
+    "total_tokens": 0
+  },
+  "cost_usd": 0.0,
+  "steps": 1,
+  "config": {
+    "active_model": "mistral-5-flash"
+  },
+  "schema_version": 1,
+  "vibe_version": "3.2.7",
+  "journal_dir": "session",
+  "started_at": "2026-12-19T08:47:50.916904Z",
+  "ended_at": "2026-12-19T08:47:53.558350Z",
+  "limits": {
+    "max_turns": null,
+    "max_price": null,
+    "max_tokens": null,
+    "time_limit_s": null
+  },
+  "exit_code": 1
+}

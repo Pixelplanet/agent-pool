@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Dashboard collector: writes a sanitized snapshot of the pool every few seconds for the
+# read-only web container. Runs as the pool user (systemd user unit agent-pool-dash.service).
+# It never changes jobs: "agentctl snapshot" doesn't reap, lock, spawn or call sbx except "ls".
+set -uo pipefail
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+D=${AGENTPOOL_DASH_DIR:-/var/lib/agent-pool-dash}
+INTERVAL=${AGENTPOOL_DASH_INTERVAL:-5}
+ONCE=false; [[ "${1:-}" == --once ]] && ONCE=true
+# Finished chains are cached here between snapshots (collector data, not pool state; nginx serves
+# only snapshot.json and policy-result.json from this directory). Set it empty to turn it off.
+export AGENTPOOL_SNAPSHOT_CACHE=${AGENTPOOL_SNAPSHOT_CACHE-$D/.chain-cache}
+last_err=0
+umask 0027
+
+mark_stale() {   # keep the last good snapshot, flag it, record why (rate-limited log line)
+  local why=$1 t; t=$(date +%s)
+  if [[ -s "$D/snapshot.json" ]]; then
+    jq --arg e "${why:0:300}" --argjson t "$t" '.stale = true | .last_error = $e | .last_error_at = $t' "$D/snapshot.json" \
+      > "$D/snapshot.json.tmp" 2>/dev/null && chmod 0640 "$D/snapshot.json.tmp" && mv -f "$D/snapshot.json.tmp" "$D/snapshot.json"
+  fi
+  if (( t - last_err >= 60 )); then echo "agentpool-dash-collect: snapshot failed: ${why:0:300}" >&2; last_err=$t; fi
+}
+
+while :; do
+  if out=$("${AGENTPOOL_AGENTCTL:-$ROOT/bin/agentctl}" snapshot --json 2>"$D/.collect.err") && jq -e '.schema' <<<"$out" >/dev/null 2>&1; then
+    if ! { printf '%s\n' "$out" > "$D/snapshot.json.tmp" && chmod 0640 "$D/snapshot.json.tmp" \
+           && mv -f "$D/snapshot.json.tmp" "$D/snapshot.json"; } 2>/dev/null; then
+      rm -f "$D/snapshot.json.tmp" 2>/dev/null
+      mark_stale "could not write the snapshot (disk full?)"
+    fi
+  else
+    mark_stale "$(tail -c 300 "$D/.collect.err" 2>/dev/null)"
+  fi
+  $ONCE && break
+  sleep "$INTERVAL"
+done

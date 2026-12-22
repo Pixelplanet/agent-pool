@@ -1,0 +1,40 @@
+# agent-pool shared read-through HTTP package cache (npm / PyPI) for fresh worker VMs.
+# Started by install.sh when WORKER_PKG_CACHE=on; reachable only on agent-pool-cache_cache
+# with no published host ports.
+name: agent-pool-pkg-cache
+services:
+  pkg-cache:
+    # Unprivileged image (runs as uid 101, no root master): works with cap_drop ALL and a
+    # read-only rootfs. Its /var/cache/nginx is owned by 101, and a new named volume copies that.
+    image: nginxinc/nginx-unprivileged:1.27-alpine
+    user: "101:101"
+    networks:
+      cache:
+        ipv4_address: ${PKG_CACHE_IP:-198.18.77.3}
+    volumes:
+      # install.sh renders the conf (max_size = PKG_CACHE_MAX_GB) to /var/lib/agent-pool-pkg-cache/.
+      - ${PKG_CACHE_CONF:-./nginx-pkg.conf}:/etc/nginx/conf.d/default.conf:ro
+      - pkg-cache-data:/var/cache/nginx
+      - type: tmpfs
+        target: /var/run
+      - type: tmpfs
+        target: /tmp
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3128/healthz || exit 1"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  pkg-cache-data:
+
+networks:
+  cache:
+    external: true
+    name: agent-pool-cache_cache

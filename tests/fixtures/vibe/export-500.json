@@ -1,0 +1,32 @@
+{
+  "outcome": "infrastructure_failure",
+  "stop_reason": null,
+  "error": {
+    "message": "API error occurred: Status 500. Body: {\"message\": \"boom\"}",
+    "code": "backend_error"
+  },
+  "session_id": "05fb97a4-d71f-e685-bba9-67e055782dc1",
+  "usage": {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cached_input_tokens": 0,
+    "total_tokens": 0
+  },
+  "cost_usd": 0.0,
+  "steps": 1,
+  "config": {
+    "active_model": "mistral-5-flash"
+  },
+  "schema_version": 1,
+  "vibe_version": "3.2.7",
+  "journal_dir": "session",
+  "started_at": "2026-12-19T08:48:00.409803Z",
+  "ended_at": "2026-12-19T08:48:06.099043Z",
+  "limits": {
+    "max_turns": null,
+    "max_price": null,
+    "max_tokens": null,
+    "time_limit_s": null
+  },
+  "exit_code": 2
+}

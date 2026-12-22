@@ -1,0 +1,74 @@
+# Lint and the full test suite. Needs no secrets, so it also runs for pull requests from forks.
+# Every step is a command you can run locally (see CONTRIBUTING.md). The tool images are pinned by
+# digest; Dependabot does not see images in run steps, so bump them by hand.
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      SHELLCHECK_IMAGE: koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
+      ACTIONLINT_IMAGE: rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+      GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+      NODE_IMAGE: node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: bash -n and shellcheck (errors only)
+        run: |
+          mapfile -t scripts < <(git grep -lIE '^#!.*[/ ](ba)?sh( |$)' | while read -r f; do
+            if head -n1 "$f" | grep -qE '^#!.*[/ ](ba)?sh( |$)'; then echo "$f"; fi
+          done)
+          ((${#scripts[@]} > 0))
+          printf '%s\n' "${scripts[@]}"
+          for f in "${scripts[@]}"; do bash -n "$f"; done
+          docker run --rm -v "$PWD:/mnt:ro" "$SHELLCHECK_IMAGE" --severity=error "${scripts[@]}"
+
+      - name: node --check on the dashboard scripts
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src "$NODE_IMAGE" sh -ec '
+            for f in deploy/dashboard/www/*.js deploy/dashboard/preview/*.js; do node --check "$f"; echo "ok $f"; done'
+
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$ACTIONLINT_IMAGE" -color
+
+      - name: agy kit pin and CI scripts (offline)
+        run: |
+          bash kits/antigravity-mixin/update-pin.sh --check
+          bash kits/antigravity-mixin/ci/test-ci.sh
+
+      - name: gitleaks
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$GITLEAKS_IMAGE" dir . --config .gitleaks.toml --redact --no-banner
+
+  suite:
+    runs-on: ubuntu-24.04
+    # The whole suite takes about 30 minutes.
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the test image
+        run: docker build -t ap-test -f tests/Dockerfile tests
+
+      - name: Run tests/test.sh
+        run: docker run --rm -v "$PWD:/src:ro" ap-test bash -c 'cp -r /src /tmp/repo && cd /tmp/repo && bash tests/test.sh'

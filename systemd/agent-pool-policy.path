@@ -1,0 +1,12 @@
+# systemd user unit for agentpool: when the dashboard saves a model policy (nginx writes
+# /var/lib/agent-pool-dash-inbox/policy-request.json), start agent-pool-policy.service.
+# Installed by install.sh and enabled only when APDASH_WRITE=on in /etc/agent-pool/config.
+[Unit]
+Description=agent-pool: watch the dashboard inbox for a model policy request
+
+[Path]
+PathExists=/var/lib/agent-pool-dash-inbox/policy-request.json
+Unit=agent-pool-policy.service
+
+[Install]
+WantedBy=default.target

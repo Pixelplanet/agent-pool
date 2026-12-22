@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# agentpool-vmstat: host-side cost of the running sandbox VMs, read from /proc only.
+# Never calls sbx (so it can never start a stopped sandbox), never writes anything.
+#
+# Each running VM is one /usr/libexec/docker-docklet process owned by the pool user. For each
+# one (summed over its whole process subtree) it reports resident memory (RSS, and PSS when
+# readable), CPU % over a short interval, and its start time. It also reads the cgroup of the
+# sbx daemon's user service as a cross-check, when available.
+#
+# Output (JSON): {clk_tck, interval_s, vms:[{vnum, docklet_id, pid, rss_mib, pss_mib, cpu_pct,
+#   started_at}], daemon_cgroup:{mem_current_mib, anon_mib, cpu_pct}|null, totals:{...}, warnings:[]}
+#
+# Overrides (tests): AGENTPOOL_PROC (default /proc), AGENTPOOL_PROC2 (second sample instead of
+# sleeping), AGENTPOOL_VM_UID (default: own uid), AGENTPOOL_CGROOT (default /sys/fs/cgroup),
+# AGENTPOOL_VMSTAT_INTERVAL (seconds, default 1), AGENTPOOL_CLK_TCK.
+set -uo pipefail
+export LC_ALL=C   # EPOCHREALTIME and awk printf must use "." (a de_DE locale would print "1,064")
+PROC=${AGENTPOOL_PROC:-/proc}
+PROC2=${AGENTPOOL_PROC2:-}
+VM_UID=${AGENTPOOL_VM_UID:-$(id -u)}
+CGROOT=${AGENTPOOL_CGROOT:-/sys/fs/cgroup}
+INTERVAL=${AGENTPOOL_VMSTAT_INTERVAL:-1}
+CLK=${AGENTPOOL_CLK_TCK:-$(getconf CLK_TCK 2>/dev/null || echo 100)}
+warnings=()
+
+# One line per process of VM_UID: pid ppid ticks(utime+stime) starttime rss_kb pss_kb|- argv0 args...
+# Bash builtins only (no forks per process), so a scan stays short even on a busy host.
+scan() {
+  local root=$1 d pid uid st rest ppid ut stt start rss pss k v _x line
+  local -a f args
+  for d in "$root"/[0-9]*; do
+    pid=${d##*/}
+    uid=""; rss=0
+    { while read -r k v _x; do
+        case "$k" in Uid:) uid=$v;; VmRSS:) rss=$v; break;; esac
+      done < "$d/status"; } 2>/dev/null || continue
+    [[ "$uid" == "$VM_UID" ]] || continue
+    { read -r st < "$d/stat"; } 2>/dev/null || continue
+    rest=${st##*) }                       # fields after "(comm)", comm may contain spaces or ")"
+    read -r -a f <<<"$rest"
+    ppid=${f[1]:-0}; ut=${f[11]:-0}; stt=${f[12]:-0}; start=${f[19]:-0}
+    pss=-
+    { while read -r k v _x; do [[ "$k" == Pss: ]] && { pss=$v; break; }; done < "$d/smaps_rollup"; } 2>/dev/null
+    args=(); { mapfile -d '' -t args < "$d/cmdline"; } 2>/dev/null
+    (( ${#args[@]} )) || continue          # kernel threads / exiting processes
+    line="${args[*]}"
+    echo "$pid $ppid $((ut + stt)) $start $rss $pss ${line//$'\n'/ }"
+  done
+}
+btime=$(awk '/^btime/ {print $2; exit}' "$PROC/stat" 2>/dev/null); btime=${btime:-0}
+t1a=${EPOCHREALTIME:-0}; s1=$(scan "$PROC"); t1b=${EPOCHREALTIME:-0}
+cg_path=""; cg1=""
+daemon_pid=$(awk '$7 ~ /(^|\/)sbx$/ && $8 == "daemon" && $9 == "start" {print $1; exit}' <<<"$s1")
+if [[ -n "$daemon_pid" ]]; then
+  cg_path=$(awk -F: '$1 == "0" {print $3; exit}' "$PROC/$daemon_pid/cgroup" 2>/dev/null)
+  [[ -n "$cg_path" && -r "$CGROOT$cg_path/cpu.stat" ]] && cg1=$(awk '/^usage_usec/ {print $2}' "$CGROOT$cg_path/cpu.stat")
+fi
+if [[ -n "$PROC2" ]]; then
+  s2=$(scan "$PROC2"); ELAPSED=$INTERVAL          # tests: a recorded second sample
+else
+  sleep "$INTERVAL"
+  t2a=${EPOCHREALTIME:-0}; s2=$(scan "$PROC"); t2b=${EPOCHREALTIME:-0}
+  # Each process is read once per scan, so the time between its two readings is about the
+  # distance between the scans' midpoints, not just the sleep.
+  ELAPSED=$(awk -v a="$t1a" -v b="$t1b" -v c="$t2a" -v d="$t2b" -v iv="$INTERVAL" \
+    'BEGIN { e = (c + d) / 2 - (a + b) / 2; if (a == 0 || e <= 0) e = iv; printf "%.3f", e }')
+fi
+cg2=""; [[ -n "$cg1" ]] && cg2=$(awk '/^usage_usec/ {print $2}' "$CGROOT$cg_path/cpu.stat" 2>/dev/null)
+# The cgroup counter was read right after scan 1 and right after scan 2.
+CG_ELAPSED=$(awk -v b="$t1b" -v d="${t2b:-0}" -v e="$ELAPSED" 'BEGIN { x = d - b; if (b == 0 || d == 0 || x <= 0) x = e; printf "%.3f", x }')
+
+vms=$(awk -v clk="$CLK" -v btime="$btime" -v iv="$ELAPSED" '
+  FNR == NR { t2[$1] = $3; next }                       # second sample: pid -> ticks
+  {
+    pid = $1; ppid[pid] = $2; t1[pid] = $3; start[pid] = $4; rss[pid] = $5; pss[pid] = $6
+    argv0 = $7; n = split(argv0, parts, "/")
+    if (parts[n] == "docker-docklet") {
+      dock[pid] = 1; id = ""; vnum = ""
+      for (i = 8; i <= NF; i++) {
+        if ($i == "-id" && (i + 1) <= NF) id = $(i + 1)
+        if ($i ~ /^-socket/ || $i ~ /shim\.sock/) { if (match($i, /v-[0-9]+/)) vnum = substr($i, RSTART, RLENGTH) }
+      }
+      did[pid] = id; vn[pid] = vnum
+    }
+  }
+  function root_dock(p,   guard) { guard = 0; while (p in ppid && guard++ < 64) { if (p in dock) return p; p = ppid[p] } return "" }
+  END {
+    for (p in t1) {
+      r = root_dock(p); if (r == "") continue
+      R[r] += rss[p]; if (pss[p] != "-") P[r] += pss[p]; else nopss[r] = 1
+      d = ((p in t2) ? t2[p] : t1[p]) - t1[p]; if (d < 0) d = 0; C[r] += d
+    }
+    sep = ""
+    for (r in dock) {
+      printf "%s{\"pid\":%d,\"docklet_id\":\"%s\",\"vnum\":\"%s\",\"rss_mib\":%d,\"pss_mib\":%s,\"cpu_pct\":%.1f,\"started_at\":%d}",
+        sep, r, did[r], vn[r], R[r] / 1024, ((r in nopss) ? "null" : sprintf("%d", P[r] / 1024)),
+        100 * C[r] / clk / iv, btime + start[r] / clk
+      sep = ","
+    }
+  }' <(printf '%s\n' "$s2") <(printf '%s\n' "$s1"))
+vms="[${vms}]"
+
+daemon_cg=null
+if [[ -n "$cg_path" && -r "$CGROOT$cg_path/memory.current" ]]; then
+  mc=$(cat "$CGROOT$cg_path/memory.current" 2>/dev/null || echo 0)
+  anon=$(awk '/^anon / {print $2; exit}' "$CGROOT$cg_path/memory.stat" 2>/dev/null); anon=${anon:-0}
+  cpu=null; [[ -n "$cg1" && -n "$cg2" ]] && cpu=$(awk -v a="$cg1" -v b="$cg2" -v iv="$CG_ELAPSED" 'BEGIN { printf "%.1f", (b - a) / 10000 / iv }')
+  daemon_cg=$(jq -n --argjson mc "$mc" --argjson an "$anon" --argjson cpu "$cpu" \
+    '{mem_current_mib: ($mc / 1048576 | floor), anon_mib: ($an / 1048576 | floor), cpu_pct: $cpu}')
+elif [[ -n "$daemon_pid" ]]; then
+  warnings+=("sbx daemon cgroup not readable; no cross-check")
+fi
+[[ -n "$daemon_pid" ]] || warnings+=("sbx daemon process not found")
+
+jq -n --argjson vms "$vms" --argjson cg "$daemon_cg" --argjson clk "$CLK" --argjson iv "$ELAPSED" \
+      --args '{clk_tck: $clk, interval_s: $iv, vms: ($vms | sort_by(.started_at)), daemon_cgroup: $cg,
+               totals: {vm_count: ($vms | length), rss_mib: ($vms | map(.rss_mib) | add // 0),
+                        pss_mib: (if ($vms | any(.pss_mib == null)) then null else ($vms | map(.pss_mib) | add // 0) end),
+                        cpu_pct: ($vms | map(.cpu_pct) | add // 0 | . * 10 | round / 10)},
+               warnings: $ARGS.positional}' "${warnings[@]}"

@@ -1,0 +1,15 @@
+# systemd *user* unit for the agentpool user (installed by install.sh to
+# ~agentpool/.config/systemd/user/). Keeps Docker Sandboxes' per-user daemon
+# (sandboxd) running; sbx logins, secrets and running sandboxes live in it.
+[Unit]
+Description=Docker Sandboxes daemon (sandboxd) for agent-pool
+
+[Service]
+ExecStart=/usr/bin/sbx daemon start
+Restart=on-failure
+RestartSec=5
+# Running sandboxes stop when the daemon stops; give them time to shut down.
+TimeoutStopSec=90
+
+[Install]
+WantedBy=default.target

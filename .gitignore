@@ -1,0 +1,29 @@
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Logs and temporary files
+*.log
+*.tmp
+*.orig
+*.rej
+
+# Local state and secrets (never commit these)
+.env
+*.env
+*.agent-pool-bak.*
+.claude/settings.local.json
+
+# Language caches and dependencies
+node_modules/
+__pycache__/
+*.pyc
+
+# Build output
+/dist/
+/build/

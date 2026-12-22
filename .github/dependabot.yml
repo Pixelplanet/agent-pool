@@ -1,0 +1,18 @@
+version: 2
+updates:
+  # Actions are pinned to commit SHAs; Dependabot updates the SHA and the version comment together.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  # Base images. kits/antigravity-mixin is left out on purpose. Dependabot picks files by name (anything
+  # containing "dockerfile"), so agy-mixin.dockerfile is not a conventional "Dockerfile" and support for
+  # it is undocumented; and a new base there also needs a new kit `version:` in agy-mixin.yaml, which
+  # Dependabot cannot change. Update that digest by hand.
+  - package-ecosystem: docker
+    directories:
+      - /images/vibe
+      - /tests
+    schedule:
+      interval: weekly

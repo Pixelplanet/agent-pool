@@ -1,0 +1,54 @@
+# agent-pool dashboard web front end. Deploy as a Portainer stack (see docs/DASHBOARD.md).
+# Read-only by default: it reads the sanitized snapshot written by agent-pool-dash.service and
+# is published on 127.0.0.1 only; reach it over Tailscale with `tailscale serve`.
+# Only with APDASH_WRITE=on and APDASH_OWNER_LOGIN set in the stack can it write two files: the
+# model policy request in /inbox and an endpoint request (which may carry a key) in the tmpfs
+# /inbox-secrets mount. agentctl validates both within root-config bounds, and refuses endpoint
+# requests while root APDASH_SECRETS=off.
+name: agent-pool-dash
+services:
+  web:
+    image: nginxinc/nginx-unprivileged:1.28-alpine@sha256:7377697a821c131a924a7105fafbe7414db4e9fcc77a6f08f776f33f141ec3f8
+    # gid of the "apdash" group (install.sh prints it) so nginx can read the 0640 snapshot
+    user: "101:${APDASH_GID:?set APDASH_GID to the gid of the apdash group (printed by install.sh)}"
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    cpus: 0.25
+    pids_limit: 64
+    restart: unless-stopped
+    environment:
+      # always defined (empty when unset) so the template renders; see templates/apdash.conf.template
+      APDASH_WRITE: ${APDASH_WRITE:-off}
+      APDASH_OWNER_LOGIN: ${APDASH_OWNER_LOGIN:-}
+      NGINX_ENVSUBST_TEMPLATE_DIR: /etc/nginx/templates
+      NGINX_ENVSUBST_OUTPUT_DIR: /tmp
+      NGINX_ENVSUBST_FILTER: ^APDASH_
+    ports:
+      - "127.0.0.1:${APDASH_PORT:-8090}:8080"
+    volumes:
+      - /var/lib/agent-pool-dash:/data:ro
+      - /opt/agent-pool/deploy/dashboard/www:/usr/share/nginx/html:ro
+      # a directory, not a single file, so edits after `git pull` are seen on the next restart
+      - /opt/agent-pool/deploy/dashboard/conf:/etc/nginx/conf.d:ro
+      - /opt/agent-pool/deploy/dashboard/templates:/etc/nginx/templates:ro
+      # writable mounts: nginx can PUT exactly /inbox/policy-request.json and
+      # /inbox-secrets/request.json, and only when APDASH_WRITE=on (install.sh creates the inbox
+      # directory: agentpool:apdash, 2770; the secrets one is a tmpfs directory from tmpfiles.d,
+      # agentpool:apdash, 2770, so a key at rest is in RAM only)
+      - /var/lib/agent-pool-dash-inbox:/inbox:rw
+      - /run/agent-pool-dash-secrets:/inbox-secrets:rw
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+    networks: [apdash]
+
+networks:
+  apdash: {}

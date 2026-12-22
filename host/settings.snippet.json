@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(ssh agent-pool agentctl capacity*)",
+      "Bash(ssh agent-pool agentctl list*)",
+      "Bash(ssh agent-pool agentctl status *)",
+      "Bash(ssh agent-pool agentctl logs *)",
+      "Bash(ssh agent-pool agentctl result *)",
+      "Bash(ssh agent-pool agentctl wait *)",
+      "Bash(ssh agent-pool agentctl start *)",
+      "Bash(ssh agent-pool agentctl followup *)",
+      "Bash(ssh agent-pool agentctl models)",
+      "Bash(ssh agent-pool agentctl models --json)",
+      "Bash(ssh agent-pool agentctl provider list*)",
+      "Bash(ssh agent-pool agentctl agy status*)",
+      "Bash(ssh agent-pool agentctl codex status*)",
+      "Bash(ssh agent-pool agentctl vibe status*)"
+    ]
+  }
+}

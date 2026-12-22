@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Fake of the curl that agentctl runs IN a vibe VM (VIBE_HTTP_CMD): the model list of
+# GET https://api.mistral.ai/v1/models (tests/fixtures/vibe/models-api.json, hand-written) or, with -D -, the
+# response headers of a rate-limited key. The argv is appended to $SB_HOME/vibe-curl-args. It never sees a key:
+# the real proxy adds it outside the VM.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+LOGD=${SB_HOME:-$HOME}; mkdir -p "$LOGD"
+printf '%s\n' "$*" >> "$LOGD/vibe-curl-args"
+[[ -z "${FAKE_DIR:-}" ]] || printf '%s\n' "$*" >> "$FAKE_DIR/vibe-curl-args"
+[[ -z "${FAKE_VIBE_MODELS_FAIL:-}" ]] || { echo "curl: (28) Operation timed out" >&2; exit 28; }
+if [[ " $* " == *" -D "* ]]; then
+  printf 'HTTP/2 429\r\nX-Ratelimit-Limit-Req-Minute: %s\r\ncontent-type: application/json\r\n\r\n' "${FAKE_VIBE_RATE_HEADER:-0}"; exit 0
+fi
+cat "$HERE/../fixtures/vibe/models-api.json"

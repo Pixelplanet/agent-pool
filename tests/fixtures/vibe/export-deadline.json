@@ -1,0 +1,29 @@
+{
+  "outcome": "deadline",
+  "stop_reason": "interrupted",
+  "error": null,
+  "session_id": "5c44d42f-cb8b-e970-eb7e-b0020fe7c84a",
+  "usage": {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cached_input_tokens": 0,
+    "total_tokens": 0
+  },
+  "cost_usd": 0.0,
+  "steps": 1,
+  "config": {
+    "active_model": "mistral-5-flash"
+  },
+  "schema_version": 1,
+  "vibe_version": "3.2.7",
+  "journal_dir": "session",
+  "started_at": "2026-12-19T08:48:06.175653Z",
+  "ended_at": "2026-12-19T08:48:11.317359Z",
+  "limits": {
+    "max_turns": null,
+    "max_price": null,
+    "max_tokens": null,
+    "time_limit_s": 5.0
+  },
+  "exit_code": 3
+}

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Models · agent-pool</title>
+  <link rel="icon" href="favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="models.css">
+  <script src="theme.js"></script>
+  <script src="models.js" defer></script>
+</head>
+<body class="mp-body">
+  <header class="top">
+    <div class="brand">
+      <h1><a href="./" class="mp-home">agent-pool</a> <span class="mp-crumb">/ Models</span></h1>
+      <span id="health-pill" class="health-pill" aria-live="polite">loading</span>
+    </div>
+    <div class="top-right">
+      <p id="updated" class="updated">Loading…</p>
+      <a href="./" class="pill-btn">← Dashboard</a>
+      <button id="theme" type="button" class="pill-btn" title="Switch between system setting, dark and light">Theme: auto</button>
+    </div>
+  </header>
+
+  <div id="stale" class="banner" role="status" aria-live="polite" hidden></div>
+
+  <main class="mp-page">
+    <div class="mp-statusline">
+      <p id="mp-meta" class="mp-meta"></p>
+      <details class="mp-help">
+        <summary>How this works</summary>
+        <ul>
+          <li><b>Allowed</b> (right): models agents may use, top first. The first one that is not "avoid" is the default.</li>
+          <li><b>Available</b> (left): everything else. With "New models: block" agents can't use them; with "allow" they stay usable when an agent names them (unranked), except explicit blocks. Taking a model off the allowed list doesn't block it: use Block (B) for that.</li>
+          <li>Move with double-click, Enter or the arrow buttons; Shift/Ctrl-click selects several. Keys: Alt+↑/↓ reorder, A avoid, B block (on the right: remove and block, e.g. for a prefix*).</li>
+          <li>Locked entries come from the root config and can't be changed here.</li>
+          <li>Providers with a live catalog (e.g. OpenRouter) list every model it offers; "Filter both lists" narrows both sides at once. The price next to a model is USD per million tokens (input/output) from that catalog; "≈" marks tiered prices, so job costs on it are estimates.</li>
+          <li>Changes stay a draft in this browser and are marked in the lists (new, removed, was N, was avoid, was blocked) until you Save or copy the apply command.</li>
+          <li><b>Endpoints</b> (above the lists): the subscription logins and the API-key endpoints. Setting, rotating or testing a key, refreshing a catalog, approving a host and deleting an endpoint happen here — but only when the server root config has <span class="mono">APDASH_SECRETS=on</span> (off by default; then the cards are read-only and the CLI does these things). A key you type is sent once, never shown again, and only its last 4 characters are shown afterwards.</li>
+        </ul>
+      </details>
+    </div>
+    <div id="mp-banners"></div>
+    <div id="mp-endpoints"></div>
+    <div id="mp-body" class="mp-layout"></div>
+    <div id="mp-foot" class="mp-foot" hidden></div>
+  </main>
+</body>
+</html>

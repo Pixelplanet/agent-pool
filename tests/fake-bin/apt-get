@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Fake apt-get for the fake sandbox. FAKE_APT_FAIL_ONCE=1: the first install fails like a
+# mirror mid-sync, the retry works.
+: "${SB_HOME:?}"
+echo "apt-get $*" >> "$SB_HOME/apt.log"
+args=(); for a in "$@"; do [[ $a == -* ]] || args+=("$a"); done
+[[ "${args[0]:-}" == install ]] || exit 0
+if [[ -n "${FAKE_APT_FAIL_ONCE:-}" && ! -f "$SB_HOME/.apt-failed-once" ]]; then
+  touch "$SB_HOME/.apt-failed-once"
+  echo "E: Failed to fetch libc-l10n.deb  File has unexpected size (mirror sync in progress?)" >&2; exit 100
+fi
+printf '%s\n' "${args[@]:1}" >> "$SB_HOME/installed"

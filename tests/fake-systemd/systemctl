@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Fake `systemctl --user kill --signal=TERM UNIT`: signals the unit's whole process group.
+args=("$@"); unit=${args[-1]}
+pid=$(awk -v u="$unit" '$1 == u {print $2}' "${FAKE_SYSTEMD_UNITS:?}" | tail -1)
+[[ -n "$pid" ]] || exit 5
+echo "kill $unit" >> "$FAKE_SYSTEMD_UNITS.log"
+pkill -TERM -s "$pid"

@@ -1,0 +1,25 @@
+{
+  "outcome": "usage_error",
+  "stop_reason": null,
+  "error": {
+    "message": "Session not found: 00000000-0000-4000-8000-000000000000",
+    "code": null
+  },
+  "session_id": null,
+  "usage": null,
+  "cost_usd": null,
+  "steps": null,
+  "config": null,
+  "schema_version": 1,
+  "vibe_version": "3.2.7",
+  "journal_dir": null,
+  "started_at": "2026-12-19T08:48:11.392250Z",
+  "ended_at": "2026-12-19T08:48:13.657006Z",
+  "limits": {
+    "max_turns": null,
+    "max_price": null,
+    "max_tokens": null,
+    "time_limit_s": null
+  },
+  "exit_code": 1
+}

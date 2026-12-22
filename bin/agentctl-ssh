@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Forced command for agent-pool SSH keys. One line per key in authorized_keys:
+#   command="/opt/agent-pool/bin/agentctl-ssh laptop",restrict ssh-ed25519 AAAA... laptop
+# The word after agentctl-ssh is the key's owner name: jobs it starts belong to
+# it, and it can only stop/followup/delete its own jobs.
+# Allows ONLY `agentctl <args>`; no shell, no globbing, no metacharacters.
+set -euo pipefail
+set -f
+reject() { echo "agent-pool: $*" >&2; exit 1; }
+
+owner="${1:-}"
+[[ "$owner" =~ ^[A-Za-z0-9._:@-]{1,40}$ ]] || reject "this key has no owner name configured (see README)"
+
+cmdline="${SSH_ORIGINAL_COMMAND:-}"
+[[ -n "$cmdline" ]] || reject "interactive login not allowed"
+[[ "$cmdline" != *$'\n'* ]] || reject "rejected"
+
+read -r -a words <<<"$cmdline"
+[[ "${words[0]:-}" == agentctl ]] || reject "only 'agentctl ...' is allowed"
+args=("${words[@]:1}")
+for a in "${args[@]}"; do
+  # [ ] for model names like deepseek-flash[1m]; harmless here: globbing is off (set -f)
+  re='^[][A-Za-z0-9._:@/=+-]+$'
+  [[ "$a" =~ $re ]] || reject "rejected argument: $a"
+  case "$a" in
+    # File arguments would read server files; over SSH, input comes via stdin.
+    --brief-file|--setup-file|--message-file|--message) reject "$a not allowed over ssh; use stdin";;
+    # Identity comes from the key, not from arguments.
+    --owner|--force|--chain|--step) reject "$a not allowed over ssh";;
+  esac
+done
+case "${args[0]:-}" in _*|gc|tick|snapshot) reject "rejected";; esac
+[[ "${args[0]:-}" == provider && "${args[1]:-list}" != list ]] && reject "rejected"
+[[ "${args[0]:-}" == agy && "${args[1]:-status}" != status ]] && reject "rejected"
+# codex: status (and --json) and the login runbook only; --smoke and allow-hosts are admin-only.
+if [[ "${args[0]:-}" == codex ]]; then
+  case "${args[*]:1}" in ""|status|"status --json"|login-help) ;; *) reject "rejected";; esac
+fi
+# vibe: status (and --json) and the key runbook only; --smoke is admin-only.
+if [[ "${args[0]:-}" == vibe ]]; then
+  case "${args[*]:1}" in ""|status|"status --json"|key-help) ;; *) reject "rejected";; esac
+fi
+# The model policy: reading only (models, models --json, models list [--json]); changing it is admin-only.
+if [[ "${args[0]:-}" == models ]]; then
+  case "${args[*]:1}" in ""|--json|list|"list --json") ;; *) reject "rejected (the model policy is changed on the server)";; esac
+fi
+if [[ "${args[0]:-}" == start || ( ( "${args[0]:-}" == chain || "${args[0]:-}" == flow ) && "${args[1]:-}" == start ) ]]; then
+  for i in "${!args[@]}"; do
+    if [[ "${args[$i]}" == --brief || "${args[$i]}" == --package ]]; then
+      [[ "${args[$((i+1))]:-}" == - ]] || reject "${args[$i]} must be '-' over ssh"
+    fi
+  done
+fi
+
+export AGENT_POOL_OWNER="$owner"
+exec "$(dirname "$(readlink -f "$0")")/agentctl" "${args[@]}"

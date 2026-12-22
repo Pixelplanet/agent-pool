@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>agent-pool</title>
+  <link rel="icon" href="favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="app.css">
+  <script src="theme.js"></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <h1>agent-pool</h1>
+      <span id="health-pill" class="health-pill" aria-live="polite">loading</span>
+    </div>
+    <div class="top-right">
+      <p id="updated" class="updated">Loading…</p>
+      <a href="models.html" class="pill-btn" title="Allowed models and their order per harness and provider">Models</a>
+      <button id="refresh-btn" type="button" class="pill-btn" title="Fetch snapshot now">Refresh</button>
+      <button id="theme" type="button" class="pill-btn" title="Switch between system setting, dark and light">Theme: auto</button>
+    </div>
+  </header>
+
+  <div id="stale" class="banner" role="status" aria-live="polite" hidden></div>
+  <ul id="warnings" class="warnings" hidden></ul>
+
+  <main>
+    <section id="overview" class="overview" aria-label="Pool, server and job stats">
+      <div class="kpi-grid">
+        <article class="kpi-card" id="kpi-pool">
+          <div class="kpi-head">
+            <span class="kpi-title">Pool capacity</span>
+            <span id="kpi-pool-badge" class="kpi-badge">–</span>
+          </div>
+          <div id="kpi-pool-body" class="kpi-body"></div>
+        </article>
+        <article class="kpi-card" id="kpi-host">
+          <div class="kpi-head">
+            <span class="kpi-title">Server &amp; storage</span>
+            <span id="kpi-host-badge" class="kpi-badge">–</span>
+          </div>
+          <div id="kpi-host-body" class="kpi-body"></div>
+        </article>
+        <article class="kpi-card" id="kpi-stats">
+          <div class="kpi-head">
+            <span class="kpi-title">Job stats &amp; spend</span>
+            <div class="seg" role="group" aria-label="Stats time window">
+              <button type="button" class="seg-btn" data-stats-win="24h">24h</button>
+              <button type="button" class="seg-btn is-active" data-stats-win="7d">7d</button>
+              <button type="button" class="seg-btn" data-stats-win="all">All</button>
+            </div>
+          </div>
+          <div id="kpi-stats-body" class="kpi-body"></div>
+        </article>
+      </div>
+      <ul id="profiles" class="profiles" aria-label="Would a new job start now?"></ul>
+    </section>
+
+    <section id="sec-timeline" aria-labelledby="h-timeline">
+      <div class="sec-head">
+        <div>
+          <h2 id="h-timeline">Timeline — past, running &amp; planned</h2>
+          <p class="hint">Past runs (including deleted jobs from history), active workers (elapsed, likely p75 finish, hard limit), queued ETAs, and projected flow steps. Hover any bar for metrics or click to inspect; drag track sideways to pan.</p>
+        </div>
+        <div class="tl-controls">
+          <div class="seg" role="group" aria-label="Timeline range">
+            <button type="button" class="seg-btn is-active" data-tl-range="auto">Auto</button>
+            <button type="button" class="seg-btn" data-tl-range="6h">6h</button>
+            <button type="button" class="seg-btn" data-tl-range="12h">12h</button>
+            <button type="button" class="seg-btn" data-tl-range="24h">24h</button>
+            <button type="button" class="seg-btn" data-tl-range="3d">3d</button>
+            <button type="button" class="seg-btn" data-tl-range="7d">7d</button>
+          </div>
+          <label class="toggle-chip"><input id="tl-opt-archived" type="checkbox" checked> Past &amp; deleted</label>
+          <label class="toggle-chip"><input id="tl-opt-planned" type="checkbox" checked> Planned flow steps</label>
+          <button id="tl-now-btn" type="button" class="pill-btn">Jump to now</button>
+        </div>
+      </div>
+
+      <div id="tl-wrap" class="tl-wrap">
+        <div id="tl-empty-msg" class="tl-empty-banner" hidden></div>
+        <div id="tl-shell" class="tl-shell" tabindex="0" aria-label="Timeline of past, running, queued and planned jobs"></div>
+      </div>
+
+      <p class="lane-key">
+        <span><i class="k-running"></i>running (elapsed / p75 / limit)</span>
+        <span><i class="k-queued"></i>queued (ETA)</span>
+        <span><i class="k-planned"></i>planned flow step</span>
+        <span><i class="k-done"></i>done</span>
+        <span><i class="k-archived"></i>archived (deleted)</span>
+        <span><i class="k-failed"></i>failed / timed out</span>
+      </p>
+      <ul id="lane-list" class="lane-list"></ul>
+      <div id="tl-detail" class="tl-detail" hidden></div>
+    </section>
+
+    <section id="sec-vms" aria-labelledby="h-vms">
+      <h2 id="h-vms">Sandbox VMs on the server</h2>
+      <div id="vms"></div>
+    </section>
+
+    <section id="sec-chains" aria-labelledby="h-chains">
+      <h2 id="h-chains">Flows and active jobs</h2>
+      <p class="hint">Running, queued, or waiting flows and standalone jobs, plus the latest 20 finished flows on disk. The number marks the sandbox; dashed badges reuse the creating step's sandbox.</p>
+      <div id="chains"></div>
+    </section>
+
+    <section id="sec-insights" aria-labelledby="h-insights">
+      <h2 id="h-insights">Insights &amp; right-sizing</h2>
+      <p class="hint">Spend and runtime breakdown by model/provider and repository, plus profile sizing hints from measured peak RAM and CPU utilization.</p>
+      <div id="insights"></div>
+    </section>
+
+    <section id="sec-finished" aria-labelledby="h-finished">
+      <div class="sec-head">
+        <div>
+          <h2 id="h-finished">Finished &amp; history</h2>
+          <p class="hint">Combines finished jobs still on disk with lightweight stats archived from deleted jobs and flows. Click any row to inspect run logs, models, costs, and findings.</p>
+        </div>
+      </div>
+      <div class="hist-toolbar">
+        <div class="seg" role="group" aria-label="Job source">
+          <button type="button" class="seg-btn is-active" data-hist-src="all">All</button>
+          <button type="button" class="seg-btn" data-hist-src="live">On disk</button>
+          <button type="button" class="seg-btn" data-hist-src="archived">Deleted</button>
+        </div>
+        <select id="hist-status" aria-label="Filter by status">
+          <option value="all">All statuses</option>
+          <option value="done">Done</option>
+          <option value="failed">Failed</option>
+          <option value="timed_out">Timed out</option>
+          <option value="other">Stopped / Skipped / Cancelled</option>
+        </select>
+        <select id="hist-range" aria-label="Filter by time range">
+          <option value="all">All time</option>
+          <option value="24h">Last 24h</option>
+          <option value="7d">Last 7 days</option>
+          <option value="30d">Last 30 days</option>
+        </select>
+        <input id="hist-search" type="search" class="search-input" placeholder="Search repo, label, flow, id, model…" aria-label="Search finished and archived jobs">
+      </div>
+      <div id="hist-summary" class="hist-summary"></div>
+      <div id="done"></div>
+    </section>
+
+  </main>
+
+  <footer id="footer" class="footer"></footer>
+  <div id="tl-tooltip" class="tl-tooltip" role="tooltip" hidden></div>
+</body>
+</html>
