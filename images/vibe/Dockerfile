@@ -11,7 +11,7 @@
 #
 # To move to a newer base, change the digest in BOTH FROM lines (smoke.sh checks what sbx relies on).
 
-FROM docker/sandbox-templates:shell-docker@sha256:1560168ac5fb9ce23d413c878349334c5845c07e264cd675d7867f0c78ad1761 AS lock
+FROM docker/sandbox-templates:shell-docker@sha256:b178ca62ec2e79af2a044e3ec321bdb72188690e1c15d573ea5524b397554d3d AS lock
 ARG VIBE_VERSION
 RUN set -eu; \
     printf '%s\n' "${VIBE_VERSION:-}" | grep -qxE '[0-9]+\.[0-9]+\.[0-9]+' \
@@ -22,7 +22,7 @@ RUN set -eu; \
       --generate-hashes --no-header -o requirements.lock requirements.in >/dev/null; \
     grep -qF "mistral-vibe==$VIBE_VERSION " requirements.lock
 
-FROM docker/sandbox-templates:shell-docker@sha256:1560168ac5fb9ce23d413c878349334c5845c07e264cd675d7867f0c78ad1761
+FROM docker/sandbox-templates:shell-docker@sha256:b178ca62ec2e79af2a044e3ec321bdb72188690e1c15d573ea5524b397554d3d
 ARG VIBE_VERSION
 COPY --from=lock --chown=0:0 /tmp/lock/requirements.lock /usr/local/share/vibe-image/requirements.lock
 # 1. The hash-checked install, into the place `uv tool` uses.
