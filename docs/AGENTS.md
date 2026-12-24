@@ -30,14 +30,15 @@ Client machines use `ap <cmd>` from inside the repo. The host agent uses `ssh ag
 | Pick a model | `models` (`--json` for scripts) | the owner's model policy: order and ok/avoid/blocked per harness and provider; see "Model and effort" |
 | Start | `ap start --profile P --desc "what it does" --brief-file F` · host: `agentctl start --repo O/N --base B --profile P --desc "…" --brief - <<'EOF'` | stdout: the job id `j-…` (alone, parseable); stderr: a summary line and the pool state; `--desc` see "Descriptions"; `--provider NAME`, `--subagents`, `--ultracode` see below |
 | Progress | `logs ID --tail 30`, `status ID` | `status` shows `.waiting_for` while queued |
-| Wait | `wait ID --timeout 540` | exit 0 = done, 1 = failed/stopped/timed_out, 124 = still running (call again) |
+| Wait | `wait ID --timeout 540` | exit 0 = done, 1 = failed/stopped/timed_out/unfinished, 124 = still running (call again) |
 | Result | `result ID` (`--json`, `--run N`, `--all`), `ap fetch ID` | per run: model, effort, tokens, turns, duration, cost; shows the latest run's result.md (every run's is kept); the branch is `agent/ID` |
 | Continue | `followup ID` (message on stdin) | same VM, same size; same conversation, or `--fresh` for a new one; `--model`, `--effort`, `--timeout`; `--desc` when the work changes |
 | Clean up | `delete ID --remote-branch` | only when the user says so; omit the flag if a PR still uses the branch |
 | Script step | `ap start --run CMD`, `ap followup ID --run CMD`, chain key `run:` | a command in the sandbox, no model ($0); exit code = state; see `docs/CHAINS.md` |
+| Repeat until done | `ap start`/`ap followup … --until 'CMD' [--max-turns-again N]`, chain keys `until:`, `again:` | the run is done only when CMD exits 0 in the sandbox; else the same session goes on, at most N more turns (default 3); still failing = `unfinished`. Use it when a model tends to stop after a plan (Vibe); see `docs/CHAINS.md` |
 | Artifacts | `ap start --artifacts "dist/*.zip"`, chain key `artifacts:`; `ap artifacts ID [--run N] [DIR]`, `ap chain artifacts ID STEP [DIR]` | build outputs that shouldn't be committed: matching files are kept on the server after each run (repo-relative paths/globs, `**` works, no spaces) and unpacked into `./artifacts/…` |
 | Chain | `ap chain resume ID`, `ap chain set ID STEP --model M`, `ap chain check F.yaml`, `ap chain start F.yaml`, `ap chain wait ID --timeout 540`, `ap chain report ID`, `ap chain results ID`, `ap chain fetch ID` | a whole build → review → fix pipeline; see `docs/CHAINS.md` |
-| Wait for a job | `start … --after J [--if EXPR] [--base-job J]`, `followup J --after R --if …` | job waits as `waiting` (no budget); placeholders like `{{result:J}}` |
+| Wait for a job | `start … --after J [--if EXPR] [--base-job J]`, `followup J --after R --if …` | job waits as `waiting` (no budget); J is a job id or `ID#fN`, its Nth followup; placeholders like `{{result:J}}` |
 
 `ap` retries a dropped ssh connection (up to 3 times); a retried start, chain start or followup is
 never done twice.

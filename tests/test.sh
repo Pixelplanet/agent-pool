@@ -4,11 +4,11 @@
 #
 # TEST_ONLY="61" (or "10,29 61" — commas and/or spaces) runs only the listed sections; the common
 # setup below still runs, and the end prints the totals plus how many sections were skipped.
-# A section is the block under its `echo "N. title"` line (1..62, 99). Without TEST_ONLY nothing
+# A section is the block under its `echo "N. title"` line (1..63, 99). Without TEST_ONLY nothing
 # changes: same checks, same count. The helpers sections share (gate, jqq, ...) are defined in the
 # setup, so they are always there; but a section may rely on state an earlier one created (jobs,
 # config snapshots, shell variables) — list those sections together, e.g. TEST_ONLY="1,3".
-# Verified to run alone: 5, 12, 23, 29, 40, 54, 61 (Vibe). Section 55 needs 54 (it reads $DC set
+# Verified to run alone: 5, 12, 23, 29, 40, 54, 61 (Vibe), 63. Section 55 needs 54 (it reads $DC set
 # there): run them as TEST_ONLY="54,55"; section 56 aborts alone (it needs earlier state). A section
 # that dies under TEST_ONLY says so on stderr and names the likely cause. See CONTRIBUTING.md, "Running the tests".
 set -euo pipefail
@@ -4525,6 +4525,200 @@ tree_grep() { if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1;
 nope "no private names, hosts or paths in the tree" tree_grep 'hetzne[r]|tomw[i]|scancraf[t]|Pixel-V[R]|datacente[r]|agent-pool-scratc[h]|render-cor[e]|3D_Scanne[r]|ts\.ne[t]|Helsink[i]|-HE[L]\b|C:.User[s].[a-z]'
 nope "no references to the removed internal documents" tree_grep 'PROVIDERS-PLA[N]|MODEL-POLICY-PLA[N]|ANTIGRAVITY-PLA[N]|IDEAS-FRO[M]|HANDOF[F]|upstream-sb[x]'
 check "bootstrap commits with a configurable address, never a users.noreply.github.com one" bash -c "grep -q 'GIT_EMAIL:-agent-pool@localhost' '$ROOT/worker/bootstrap.sh' && ! grep -rq 'users.noreply.github.com' '$ROOT/worker' '$ROOT/bin' '$ROOT/config'"
+
+echo "63. repeat until done (--until, --max-turns-again), --after JOB#fN from the client, resume after ap stop"
+cd "$T/proj"
+cp "$AGENT_POOL_CONFIG" "$T/config.before-63"
+printf 'VIBE_ENABLED=on\nVIBE_HTTP_CMD=fake-vibe-curl\nCODEX_ENABLED=on\nAGY_ENABLED=on\nAGY_AUTH=login\nSTALL_WARN_SECS=0\n' >> "$AGENT_POOL_CONFIG"
+printf 'fake-key' | "$SBX" secret set mistral
+lastrun() { mf "$1" ".run_log[-1] | $2"; }
+# --- options ---
+nope "--max-turns-again without --until is refused" bash -c 'echo x | ap start --profile small --desc x --max-turns-again 2 >/dev/null 2>&1'
+nope "--max-turns-again over the maximum is refused" bash -c "echo x | ap start --profile small --desc x --until true --max-turns-again 51 >/dev/null 2>&1"
+nope "a non-numeric --max-turns-again is refused" bash -c "echo x | ap start --profile small --desc x --until true --max-turns-again many >/dev/null 2>&1"
+nope "an empty --until is refused" bash -c "echo x | ap start --profile small --desc x --until ' ' >/dev/null 2>&1"
+# --- vibe: every fake turn appends a line to vibe-work.txt, so the check passes on the third turn ---
+UV='test "$(grep -c "vibe run" vibe-work.txt)" -ge 3 || { echo "only $(grep -c "vibe run" vibe-work.txt) of 3 parts"; exit 7; }'
+idU=$(echo "build three parts" | ap start --profile small --harness vibe --desc "until vibe" --until "$UV" --max-turns-again 5 2>/dev/null)
+ap wait "$idU" --timeout 90 >"$T/u63.out" && rc=0 || rc=$?
+UX="$FAKE_SBX_DIR/ap-$idU/home/agent"
+check "vibe: the run is done once the check passes, in the same run" is "$rc:$(st "$idU"):$(mf "$idU" .runs)" "0:done:1"
+check "vibe: two extra turns, check passed, recorded on the run" is "$(lastrun "$idU" '"\(.again) \(.again_max) \(.until_ok) \(.until_exit)"')" "2 5 true 0"
+check "vibe: the extra turns resume the same session" bash -c "[[ \$(wc -l < '$UX/vibe-args') == 3 && \$(grep -c -- '--resume 00000001-' '$UX/vibe-args') == 2 ]]"
+check "vibe: the go-on message names the check, its output and the turn" bash -c "
+  f='$J/$idU/again.1.1.md'; grep -q 'the check that decides it still fails (exit code 7)' \"\$f\" && grep -q 'only 1 of 3 parts' \"\$f\" && grep -q 'extra turn 1 of at most 5' \"\$f\""
+check "vibe: every turn's tokens are counted (5000/100/2500 fresh, 4000/50/2000 per resume)" is "$(mf "$idU" '"\(.tokens_total.input) \(.tokens_total.output) \(.tokens_total.cache_read)"')" "6500 200 6500"
+check "result shows the extra turns" grep -q '(+2 extra turns).*check passed, extra turns 2 of 5' "$T/u63.out"
+check "logs show each check" bash -c "l=\$(ap logs '$idU'); grep -q '\[check\] failed (exit 7)' <<<\"\$l\" && grep -q '\[check\] passed after 2 extra turn' <<<\"\$l\""
+check "the snapshot carries the extra turns for the dashboard" bash -c "'$AC' snapshot --json | jq -e --arg i '$idU' '.jobs[] | select(.id == \$i) | .run_log[0] | .again == 2 and .again_max == 5 and .until_ok == true' >/dev/null"
+# --- never done: a state of its own ---
+idN=$(echo "never finishes" | ap start --profile small --harness vibe --desc "until never" --until 'exit 3' --max-turns-again 2 2>/dev/null)
+ap wait "$idN" --timeout 90 >"$T/n63.out" && rc=0 || rc=$?
+check "check still failing after N extra turns: unfinished, wait exits 1" is "$rc:$(st "$idN"):$(lastrun "$idN" .again)" "1:unfinished:2"
+check "the reason is recorded and shown" bash -c "grep -q 'the check still fails (exit code 3) after 2 extra turn(s); no extra turns left' '$T/n63.out'"
+check "its branch is pushed and its result kept" is "$(mf "$idN" .branch_pushed)" true
+runner_gone "$idN"
+echo "go on" | ap followup "$idN" --desc "continue" --until 'test -f vibe-work.txt' >/dev/null
+ap wait "$idN" --timeout 60 >/dev/null || true
+check "a followup continues an unfinished job, with its own check (default 3 extra turns) and no old error" is "$(st "$idN") $(mf "$idN" '.error // "none"') $(lastrun "$idN" '"\(.again) \(.again_max) \(.until_ok)"')" "done none 0 3 true"
+# --- limits ---
+id0=$(echo "no extra turns" | ap start --profile small --harness vibe --desc "until 0" --until false --max-turns-again 0 2>/dev/null)
+ap wait "$id0" --timeout 60 >/dev/null || true
+check "--max-turns-again 0 only checks" is "$(st "$id0") $(lastrun "$id0" .again) $(wc -l < "$FAKE_SBX_DIR/ap-$id0/home/agent/vibe-args")" "unfinished 0 1"
+idT=$(echo "little time" | ap start --profile small --harness vibe --desc "until short" --timeout 60 --until false --max-turns-again 5 2>/dev/null)
+ap wait "$idT" --timeout 90 >/dev/null || true
+check "no extra turn without enough time left" is "$(st "$idT") $(lastrun "$idT" '"\(.again) \(.until_note)"')" "unfinished 0 no time left for another turn"
+echo 'UNTIL_CHECK_SECS=5' >> "$AGENT_POOL_CONFIG"
+idH=$(echo "hanging check" | ap start --profile small --harness vibe --desc "until hang" --until 'sleep 63636' --max-turns-again 0 2>/dev/null)
+ap wait "$idH" --timeout 60 >/dev/null || true
+check "a check that hangs is stopped and counts as not done" is "$(st "$idH") $(lastrun "$idH" .until_exit)" "unfinished 124"
+nope "and does not run on" pgrep -f 'sleep 63636'
+# --- a failing turn stays a failed run; the check is not asked ---
+export FAKE_VIBE_FAIL=crash
+idF=$(echo "crashes" | ap start --profile small --harness vibe --desc "until crash" --until true 2>/dev/null)
+ap wait "$idF" --timeout 60 >/dev/null || true; unset FAKE_VIBE_FAIL
+check "a turn that fails is failed, whatever the check says" is "$(st "$idF") $(lastrun "$idF" .until_ok)" "failed null"
+# --- leftovers committed by the wrap-up turn: the check is asked again ---
+export FAKE_VIBE_DIRTY=1
+idD=$(echo "leaves changes" | ap start --profile small --harness vibe --desc "until dirty" --until 'test -z "$(git status --porcelain)"' --max-turns-again 0 2>/dev/null)
+ap wait "$idD" --timeout 60 >/dev/null || true; unset FAKE_VIBE_DIRTY
+check "the check is repeated after a wrap-up turn" is "$(st "$idD") $(lastrun "$idD" '"\(.wrapup) \(.until_ok)"')" "done true true"
+# --- the other harnesses ---
+idC=$(echo "claude parts" | ap start --profile small --desc "until claude" --until 'test "$(grep -c "^run " work.txt)" -ge 3' 2>/dev/null)
+idG=$(echo "agy parts" | ap start --profile small --harness agy --desc "until agy" --until 'test "$(grep -c "^agy run" work.txt)" -ge 3' 2>/dev/null)
+ap wait "$idC" --timeout 60 >/dev/null || true; ap wait "$idG" --timeout 60 >/dev/null || true
+idX=$(echo "codex parts" | ap start --profile small --harness codex --desc "until codex" --until 'test "$(grep -c "codex run" codex-work.txt)" -ge 3' 2>/dev/null)
+ap wait "$idX" --timeout 60 >/dev/null || true
+for h in "claude $idC" "agy $idG" "codex $idX"; do
+  check "${h% *}: done after two extra turns in one run" is "$(st "${h#* }") $(lastrun "${h#* }" '"\(.run) \(.again) \(.until_ok)"')" "done 1 2 true"
+done
+check "claude: the extra turns resume the session" is "$(grep -c "resume=$(mf "$idC" .session_id)" "$FAKE_SBX_DIR/ap-$idC/home/agent/workspace/repo/work.txt")" 2
+check "claude: cost of all three turns" is "$(mf "$idC" .cost_usd)" 0.36
+check "agy: the extra turns continue the conversation" is "$(grep -c "conv=$(mf "$idG" .session_id)" "$FAKE_SBX_DIR/ap-$idG/home/agent/agy-args.log")" 2
+check "agy: tokens of all three turns" is "$(mf "$idG" .tokens_total.cache_read)" 27000
+check "codex: the thread's running total is counted once" is "$(mf "$idX" '"\(.tokens_total.input) \(.tokens_total.cache_read)"')" "1800 1200"
+# --- flows ---
+cat > "$T/u63.yaml" <<'EOF2'
+description: repeat until done in a flow
+steps:
+  build:
+    description: never done
+    profile: small
+    harness: vibe
+    brief: build it
+    until: "test -f nope.txt"
+    again: 1
+  rescue:
+    description: only when the build is unfinished
+    followup_of: build
+    fresh: true
+    if: status(build) == unfinished
+    message: finish it
+    until: test -f vibe-work.txt
+  after:
+    description: needs a finished build
+    after: build
+    profile: small
+    brief: never runs
+EOF2
+out=$(ap chain check "$T/u63.yaml" 2>&1)
+check "flow check shows the until step and its turns" bash -c "grep -q 'build .*until: test -f nope.txt (at most 1 extra turns)' <<<\"\$1\" && grep -q 'rescue .*(at most 3 extra turns)' <<<\"\$1\"" _ "$out"
+cid=$(ap chain start "$T/u63.yaml" 2>/dev/null); ap chain wait "$cid" --timeout 90 >/dev/null 2>&1 || true
+check "flow: unfinished cancels normal steps; a condition can react to it" is "$(ap chain status "$cid" --json | jq -r '[.steps[] | "\(.step)=\(.state)"] | sort | join(" ")')" "after=cancelled build=unfinished rescue=done"
+check "flow status shows the extra turns" grep -q '^build: extra turns 1 of 1, check failed' <<<"$(ap chain status "$cid")"
+out=$(ap chain resume "$cid"); ap chain wait "$cid" --timeout 90 >/dev/null 2>&1 || true
+check "flow: resume continues an unfinished step, with its check" bash -c "grep -q '^build: resumed' <<<\"\$1\"" _ "$out"
+bj=$(ap chain status "$cid" --json | jq -r '.steps[] | select(.step == "build") | .job')
+check "the resumed step got its own task, not that of the step that ran after it" bash -c "tail -n 5 '$J/$bj/followup-2.md' | grep -q '^build it' && ! grep -q 'finish it' '$J/$bj/followup-2.md'"
+check "the resumed step kept until and again" is "$(ap chain status "$cid" --json | jq -r '.steps[] | select(.step == "build") | "\(.state) \(.again_max)"')" "unfinished 1"
+ap chain stop "$cid" >/dev/null 2>&1 || true; ap chain delete "$cid" >/dev/null
+printf 'steps:\n  a:\n    profile: small\n    run: ls\n    until: ls\n' > "$T/b63.yaml"
+nope "flow: until on a script step is refused" ap chain check "$T/b63.yaml"
+printf 'steps:\n  a:\n    profile: small\n    brief: x\n    again: 2\n' > "$T/b63.yaml"
+check "flow: again without until is refused, in flow words" grep -q 'again needs until' <<<"$(ap chain check "$T/b63.yaml" 2>&1)"
+# the documented example, as written: quotes and a comment behind them
+line=$(grep -m1 "^    until: '" "$ROOT/docs/CHAINS.md")
+printf 'steps:\n  a:\n    profile: small\n    harness: vibe\n    brief: x\n%s\n    again: 1\n  b:\n    profile: small\n    brief: x\n    until: "echo \\"a # b\\""  # say "why"\n  c:\n    profile: small\n    brief: x\n    until: '"'"'echo it'"''"'s'"'"'\n' "$line" > "$T/d63.yaml"
+out=$(ap chain check "$T/d63.yaml" 2>&1)
+check "flow: a quoted until with a comment behind it is unquoted (the docs' example)" bash -c "grep -qF 'until: ! grep -q \"^- \[ \]\" docs/PORTING.md (at most' <<<\"\$1\" && grep -qF 'until: echo \"a # b\" (at most' <<<\"\$1\" && grep -qF \"until: echo it's (at most\" <<<\"\$1\"" _ "$out"
+for w in null '~' '>'; do
+  printf 'steps:\n  a:\n    profile: small\n    brief: x\n    until: %s\n' "$w" > "$T/b63.yaml"
+  nope "flow: until: $w is refused" ap chain check "$T/b63.yaml"
+done
+# states of one predecessor each: only "== unfinished" of that step tolerates only that state
+cat > "$T/c63.yaml" <<'EOF2'
+steps:
+  build:
+    profile: small
+    brief: build it
+    until: exit 3
+    again: 0
+  broken:
+    profile: small
+    brief: FAIL
+  rescue:
+    followup_of: build
+    if: status(build) == unfinished
+    run: exit 4
+  negated:
+    profile: small
+    after: broken
+    if: status(broken) != unfinished
+    brief: must not run
+  both:
+    profile: small
+    after: [build, broken]
+    if: status(build) == unfinished
+    brief: must not run
+EOF2
+cid=$(ap chain start "$T/c63.yaml" 2>/dev/null); ap chain wait "$cid" --timeout 60 >/dev/null 2>&1 || true
+check "flow: only the asked-for state of the asked-for step is tolerated" is "$(ap chain status "$cid" --json | jq -r '[.steps[] | "\(.step)=\(.state)"] | sort | join(" ")')" "both=cancelled broken=failed build=unfinished negated=cancelled rescue=failed"
+check "flow status: each step keeps its own reason when another ran after it" bash -c "grep -q '^build: not finished: the check still fails (exit code 3)' <<<\"\$1\"" _ "$(ap chain status "$cid")"
+ap chain stop "$cid" >/dev/null 2>&1 || true; ap chain delete "$cid" >/dev/null
+# --- resume of a first step whose sandbox never got ready: the steps after it wait for the new run ---
+printf 'steps:\n  build:\n    profile: small\n    brief: SLEEP=4 build it\n  review:\n    after: build\n    profile: small\n    brief: "look at {{result:build}}"\n' > "$T/p63.yaml"
+cid=$(FAKE_SBX_EXEC_FAIL=bootstrap ap chain start "$T/p63.yaml" 2>/dev/null); ap chain wait "$cid" --timeout 60 >/dev/null 2>&1 || true
+check "precondition: provisioning failed" is "$(ap chain status "$cid" --json | jq -r '[.steps[].state] | join(",")')" "failed,cancelled"
+bj=$(ap chain status "$cid" --json | jq -r '.steps[0].job'); runner_gone "$bj" || true
+rm -rf "${FAKE_SBX_DIR:?}/ap-$bj"
+ap chain resume "$cid" >/dev/null
+rc=0; ap chain wait "$cid" --timeout 60 >/dev/null 2>&1 || rc=$?
+check "resume after a failed provisioning: the next step waits, then runs with the new result" is "$rc:$(ap chain status "$cid" --json | jq -r '[.steps[].state] | join(",")')" "0:done,done"
+ap chain stop "$cid" >/dev/null 2>&1 || true; ap chain delete "$cid" >/dev/null
+# --- a hanging check leaves time to commit leftovers ---
+printf 'WRAPUP_SECS=15\nUNTIL_CHECK_SECS=600\n' >> "$AGENT_POOL_CONFIG"
+export FAKE_CODEX_DIRTY=1
+idL=$(echo "leftovers" | ap start --profile small --harness codex --desc "until reserve" --timeout 60 --until 'sleep 63637' --max-turns-again 0 2>/dev/null)
+ap wait "$idL" --timeout 90 >/dev/null || true; unset FAKE_CODEX_DIRTY
+check "a hanging check leaves the wrap-up turn its time" is "$(st "$idL") $(lastrun "$idL" .wrapup)" "unfinished true"
+# --- a new job waits for a followup of an existing one, from the client (through the ssh gate) ---
+runner_gone "$idC"
+echo "SLEEP=3 second round" | ap followup "$idC" --after "$idC" --desc "second round" >/dev/null
+ref="$idC#f1"
+idW=$(echo "waits for the followup" | ap start --profile small --desc "after a followup" --after "$ref" 2>"$T/w63.err") || idW=refused
+check "ap start --after JOB#fN is accepted" is "$(mf "$idW" '.after | join(",")')" "$ref"
+ap wait "$idW" --timeout 90 >/dev/null || true
+check "and it ran after that followup" bash -c "[[ \$1 == done ]] && (( \$2 >= \$3 ))" _ "$(st "$idW")" "$(mf "$idW" '.run_log[0].started_at')" "$(mf "$idC" '.run_log[1].finished_at')"
+check "ap followup --after takes a list of such references" bash -c "echo x | ap followup '$idW' --after '$ref,$idW' --desc 'list' >/dev/null"
+ap wait "$idW" --timeout 90 >/dev/null || true
+for bad in "$idC#f1;id" "$idC#x" "#f1" 'a#b' "$idC#f1,rm"; do
+  nope "ssh gate still refuses '#' elsewhere: ${bad/$idC/JOB}" gate "agentctl start --profile small --package - --repo a/b --after $bad"
+done
+# --- ap stop during a flow's first run, then resume (it once waited for itself forever) ---
+printf 'steps:\n  build:\n    profile: small\n    brief: SLEEP=6 build it\n  fix:\n    followup_of: build\n    after: build\n    message: fix it\n' > "$T/s63.yaml"
+for v in recorded missing; do
+  cid=$(ap chain start "$T/s63.yaml" 2>/dev/null); bj=$(ap chain status "$cid" --json | jq -r '.steps[0].job')
+  wait_status "$bj" running; sleep 1
+  ap stop "$bj" >/dev/null; runner_gone "$bj" || true
+  check "stopped first run: its outcome is recorded ($v)" is "$(mf "$bj" .start_outcome)" stopped
+  # a job stopped before this was fixed has no outcome
+  [[ "$v" == recorded ]] || { jq '.start_outcome = null' "$J/$bj/meta.json" > "$T/m63" && cat "$T/m63" > "$J/$bj/meta.json"; }
+  ap chain resume "$cid" >/dev/null
+  rc=0; ap chain wait "$cid" --timeout 60 >/dev/null 2>&1 || rc=$?
+  check "resume after ap stop: the flow finishes (outcome $v)" is "$rc:$(ap chain status "$cid" --json | jq -r '[.steps[].state] | join(",")')" "0:done,done"
+  ap chain stop "$cid" >/dev/null 2>&1 || true; ap chain delete "$cid" >/dev/null
+done
+cp "$T/config.before-63" "$AGENT_POOL_CONFIG"
 
 echo "99. test cleanup only kills this run's runners"
 ( exec -a "agentctl _run j-20260101-000000-dead" sleep 300 ) & decoy=$!

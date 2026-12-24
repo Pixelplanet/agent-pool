@@ -5,8 +5,8 @@
 const POLL_MS = 5000;
 const STALE_S = 60;
 const RANGE_SECS = { "6h": 6 * 3600, "12h": 12 * 3600, "24h": 24 * 3600, "3d": 3 * 86400, "7d": 7 * 86400 };
-const FIN_STATES = ["done", "failed", "timed_out", "cancelled", "skipped", "stopped"];
-const STEP_FINAL = ["done", "failed", "timed_out", "stopped", "cancelled", "skipped", "deleted"];
+const FIN_STATES = ["done", "unfinished", "failed", "timed_out", "cancelled", "skipped", "stopped"];
+const STEP_FINAL = ["done", "unfinished", "failed", "timed_out", "stopped", "cancelled", "skipped", "deleted"];
 const SUBROW_H = 38;
 const AXIS_H = 36;
 
@@ -348,7 +348,8 @@ function fallbackStats(s, winKey) {
     done: arr.filter(j => j.status === "done").length,
     failed: arr.filter(j => j.status === "failed").length,
     timed_out: arr.filter(j => j.status === "timed_out").length,
-    other: arr.filter(j => !["done", "failed", "timed_out"].includes(j.status)).length,
+    unfinished: arr.filter(j => j.status === "unfinished").length,
+    other: arr.filter(j => !["done", "failed", "timed_out", "unfinished"].includes(j.status)).length,
     runs: arr.reduce((a, j) => a + (j.runs || 0), 0),
     run_s: arr.reduce((a, j) => a + runDurSec(j), 0),
     input_tokens: arr.reduce((a, j) => a + ((j.tokens_total && j.tokens_total.input) || 0), 0),
@@ -432,14 +433,14 @@ function renderOverview(s) {
     const passPct = st.jobs ? Math.round(100 * st.done / st.jobs) : 0;
     const r1 = el("div", "kpi-row");
     const h1 = el("div", "kpi-row-head");
-    h1.appendChild(el("span", null, `${st.jobs} finished (${st.done} done, ${st.failed + st.timed_out} failed/timeout)`));
+    h1.appendChild(el("span", null, `${st.jobs} finished (${st.done} done, ${st.failed + st.timed_out + (st.unfinished || 0)} failed/timeout/unfinished)`));
     h1.appendChild(el("b", null, st.jobs ? `${passPct}% ok` : "–"));
     r1.appendChild(h1);
     const bar = el("div", "bar-meter ok");
     const okSpan = el("span");
     okSpan.style.width = `${st.jobs ? (100 * st.done / st.jobs) : 0}%`;
     const failSpan = el("span", "seg-fail");
-    failSpan.style.width = `${st.jobs ? (100 * (st.failed + st.timed_out) / st.jobs) : 0}%`;
+    failSpan.style.width = `${st.jobs ? (100 * (st.failed + st.timed_out + (st.unfinished || 0)) / st.jobs) : 0}%`;
     bar.appendChild(okSpan);
     bar.appendChild(failSpan);
     r1.appendChild(bar);
@@ -1061,6 +1062,20 @@ function renderDetail(s) {
   }
 }
 
+// "2 of 5 extra turns · check passed" for a run with a repeat-until-done check; null without one.
+function extraTurns(r) {
+  if (!r || r.again_max === null || r.again_max === undefined) return null;
+  const chk = r.until_ok === true ? "check passed" : r.until_ok === false ? "check failed" : "check not run yet";
+  return `${r.again || 0} of ${r.again_max} extra turns · ${chk}`;
+}
+function runState(r) {
+  const box = el("span");
+  box.appendChild(state(r.timed_out ? "timed_out" : r.status));
+  const x = extraTurns(r);
+  if (x) box.appendChild(el("div", "attr", x));
+  return box;
+}
+
 function buildRunLogTable(j) {
   return table(
     ["Run", "Step", "State", "Model / effort", "Started", "Duration", "Peak RAM", "Output", "Cost"],
@@ -1071,7 +1086,7 @@ function buildRunLogTable(j) {
       return [
         `#${r.run}`,
         step,
-        state(r.timed_out ? "timed_out" : r.status),
+        runState(r),
         mdl(r.model_used || r.model_requested, r.effort_used || r.effort_requested),
         dateClock(r.started_at),
         dSec !== null ? dur(dSec) : "–",
@@ -1140,7 +1155,7 @@ function stepRequest(st, j) {
 function chainOutcome(c) {
   const st = (c.steps || []).map(x => x.state);
   if (!st.length || !st.every(x => STEP_FINAL.includes(x))) return null;
-  return ["failed", "timed_out", "stopped", "cancelled"].find(x => st.includes(x)) || "done";
+  return ["failed", "timed_out", "unfinished", "stopped", "cancelled"].find(x => st.includes(x)) || "done";
 }
 function chainEnd(c, jobs) {
   return Math.max(0, ...(c.steps || []).map(st => (jobs[st.job || String(st.ref || "").split("#")[0]] || {}).finished_at || 0)) || null;
@@ -1167,7 +1182,7 @@ function runOf(j, n) { return j && n ? (j.run_log || []).find(r => r.run === n) 
 function refParts(ref, jobs) {
   const id = String(ref || "").split("#")[0], j = jobs[id], m = /#f(\d+)$/.exec(String(ref || ""));
   const f = m && j ? (j.followups || []).find(x => x.n === Number(m[1])) : null;
-  return { j, f, run: m ? (f ? f.run : null) : 1 };
+  return { j, f, run: m ? (f ? f.run : null) : (((j && j.run_log) || []).filter(r => r.kind === "start").pop() || { run: 1 }).run };
 }
 function stepTimes(st, c, jobs, now) {
   const { j, f, run } = refParts(st.ref, jobs);
@@ -1238,16 +1253,24 @@ function chainStats(c, jobs, end, now) {
   txt(" queued");
   return e;
 }
+function stepState(st) {
+  const x = extraTurns(st);
+  if (!x) return state(st.state);
+  const box = el("span");
+  box.appendChild(state(st.state));
+  box.appendChild(el("div", "attr", x));
+  return box;
+}
 function chainSteps(c, jobs, into) {
   const steps = c.steps || [], now = nowS();
   into.appendChild(table(["Step", "Sandbox", "Model / effort", "Limit", "State", "When", "Output", "Findings", "Job"],
     steps.map(st => {
       const id = st.job || String(st.ref || "").split("#")[0], j = jobs[id], rq = stepRequest(st, j);
-      return [st.step, st.state === "deleted" ? "–" : sandboxCell(id, j, String(st.ref || "").includes("#f")), rq.model, rq.limit, state(st.state),
+      return [st.step, st.state === "deleted" ? "–" : sandboxCell(id, j, String(st.ref || "").includes("#f")), rq.model, rq.limit, stepState(st),
         withMem(timeCell(stepTimes(st, c, jobs, now), st.state === "waiting" ? waitInfo(j, refParts(st.ref, jobs).f) : null), st),
         st.usage ? k(st.usage.output) : "–", st.findings ? String(st.findings).replace(/^FINDINGS:\s*/, "") : "–", idCell(st.ref)];
     }), [6], [3, 6, 8], "fixed chain-steps"));
-  steps.filter(st => st.reason && ["cancelled", "skipped", "failed"].includes(st.state))
+  steps.filter(st => st.reason && ["cancelled", "skipped", "failed", "unfinished"].includes(st.state))
     .forEach(st => into.appendChild(el("p", "reason", `${st.step}: ${names(st.reason)}`)));
 }
 function soloBlock(s, jobs, into) {
@@ -1259,7 +1282,7 @@ function soloBlock(s, jobs, into) {
       const t = { start: r ? r.started_at : null, end: null, queuedNow: j.status === "queued",
                   queue: j.queued_at && (r ? r.started_at > j.queued_at : j.status === "queued") ? [j.queued_at, r ? r.started_at : now] : null };
       rows.push([jobName(j), sandboxCell(j.id, j, false), runModel(j), live && j.deadline ? hm(j.deadline - (j.run_started_at || j.started_at)) : "–",
-        state(live ? "running" : j.status), timeCell(t, j.status === "waiting" ? waitInfo(j) : null), j.tokens_total ? k(j.tokens_total.output) : "–", "–", idCell(j.id)]);
+        live && extraTurns(r) ? runState(r) : state(live ? "running" : j.status), timeCell(t, j.status === "waiting" ? waitInfo(j) : null), j.tokens_total ? k(j.tokens_total.output) : "–", "–", idCell(j.id)]);
     }
     (j.followups || []).filter(f => f.status === "pending" || f.status === "waiting").forEach(f =>
       rows.push([`${jobName(j)} · followup ${f.n}`, sandboxCell(j.id, j, true), mdl(f.model || j.model, f.effort || j.effort), "–",
@@ -1371,7 +1394,8 @@ function renderDone(s) {
     if (uiState.histStatus === "done" && j.status !== "done") return false;
     if (uiState.histStatus === "failed" && j.status !== "failed") return false;
     if (uiState.histStatus === "timed_out" && j.status !== "timed_out") return false;
-    if (uiState.histStatus === "other" && ["done", "failed", "timed_out"].includes(j.status)) return false;
+    if (uiState.histStatus === "unfinished" && j.status !== "unfinished") return false;
+    if (uiState.histStatus === "other" && ["done", "failed", "timed_out", "unfinished"].includes(j.status)) return false;
     const ts = j.finished_at || j.deleted_at || j.created_at || 0;
     if (minTs && ts < minTs) return false;
     if (q) {
@@ -1384,7 +1408,7 @@ function renderDone(s) {
   const sumEl = document.getElementById("hist-summary");
   clear(sumEl);
   const doneC = filtered.filter(j => j.status === "done").length;
-  const failC = filtered.filter(j => j.status === "failed" || j.status === "timed_out").length;
+  const failC = filtered.filter(j => j.status === "failed" || j.status === "timed_out" || j.status === "unfinished").length;
   const totDur = filtered.reduce((a, j) => a + runDurSec(j), 0);
   const totOut = filtered.reduce((a, j) => a + ((j.tokens_total && j.tokens_total.output) || 0), 0);
   const totCost = filtered.reduce((a, j) => a + jobCost(j), 0);
@@ -1395,7 +1419,7 @@ function renderDone(s) {
     sumEl.appendChild(sp);
   };
   addChip(`${filtered.length}`, " matching jobs");
-  addChip(`${doneC}`, ` done / ${failC} failed·timeout`);
+  addChip(`${doneC}`, ` done / ${failC} failed·timeout·unfinished`);
   addChip(dur(totDur), " compute");
   addChip(k(totOut), " output tokens");
   addChip(fmtUsd(totCost), " cost");

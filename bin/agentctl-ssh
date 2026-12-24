@@ -21,7 +21,9 @@ args=("${words[@]:1}")
 for a in "${args[@]}"; do
   # [ ] for model names like deepseek-flash[1m]; harmless here: globbing is off (set -f)
   re='^[][A-Za-z0-9._:@/=+-]+$'
-  [[ "$a" =~ $re ]] || reject "rejected argument: $a"
+  # "#" only in job references: a job's queued followup is j-…#fN (--after, comma-separated).
+  refs='^j-[0-9]{8}-[0-9]{6}-[0-9a-f]{4}(#f[0-9]+)?(,j-[0-9]{8}-[0-9]{6}-[0-9a-f]{4}(#f[0-9]+)?)*$'
+  [[ "$a" =~ $re || "$a" =~ $refs ]] || reject "rejected argument: $a"
   case "$a" in
     # File arguments would read server files; over SSH, input comes via stdin.
     --brief-file|--setup-file|--message-file|--message) reject "$a not allowed over ssh; use stdin";;

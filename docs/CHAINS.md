@@ -112,6 +112,7 @@ line per step (step, job, size, model/effort, limit, state) and the pool line.
 | `harness: claude\|agy\|codex\|vibe` | pick the worker CLI for this job step (`claude` default; `agy` when `AGY_ENABLED=on`; `codex`, the ChatGPT subscription, when `CODEX_ENABLED=on`; `vibe`, Mistral Vibe 3.x on the Vibe API key, when `VIBE_ENABLED=on`; its `effort` is Vibe's `--thinking` level, `VIBE_EFFORTS`); its followups keep it (a followup step may not set it) |
 | `subagents: true` / `ultracode: true` | let the worker start subagents / run ultracode workflows (off by default; ultracode is costly, see `docs/AGENTS.md`) |
 | `allow_large_files: true` | let the job commit files over 5 MB / commits over 20 MB (the commit guard refuses them otherwise) |
+| `until: CMD` / `again: N` | **repeat until done**: when the model ends its turn, CMD decides whether the step is done; if not, the same session goes on, at most N more turns (see below) |
 | `setup_file` | extra setup script for the job (relative to the chain file) |
 | `description` | one line: what this step does, in plain words (shown in the dashboard); default: the brief's or message's first line. Loop rounds get " (round k)" appended |
 | `task` | a few words for reports |
@@ -122,7 +123,8 @@ A followup step without `after` waits for its job's first run.
 - `waiting`: predecessors not finished yet. Takes **no** pool budget.
 - `queued` / `running`: as for any job.
 - `done`, `failed`, `timed_out`, `stopped`: as for any job.
-- `cancelled`: a predecessor failed, timed out or was stopped/cancelled (and no `after_any`),
+- `unfinished`: the model ended its turns normally, but the step's `until:` check still fails.
+- `cancelled`: a predecessor failed, timed out, ended unfinished or was stopped/cancelled (and no `after_any`),
   the condition couldn't be evaluated, or the job was stopped. `ap chain status` shows the reason.
 - `skipped`: the `if` was false. **Not a failure**: the chain just ends there.
   - A step after a skipped one is not cancelled: it checks its own `if` (a skipped step has no
@@ -165,6 +167,41 @@ A failing gate ends `failed`, so `ap chain wait` exits 1 unless a later step fix
 after it without an `exit(...)` condition are cancelled. Script steps get the RAM/CPU figures,
 the compile cache and the run limit like any run; `ap logs` shows their output.
 
+## Repeat until done (`until:`)
+A model run ends when the model sends a message without a tool call, even if that message is only a
+plan. With a check, the pool decides by the state of the work instead:
+```yaml
+  build:
+    description: Port the parser module by module
+    profile: medium
+    harness: vibe
+    timeout: 14400
+    brief_file: briefs/port.md
+    until: '! grep -q "^- \[ \]" docs/PORTING.md'   # no open item left in the checklist
+    again: 10                                      # extra turns, 0..50 (default 3)
+```
+The same for single jobs: `ap start … --until 'CMD' --max-turns-again N`, `ap followup ID --until …`.
+All four harnesses support it.
+
+- When the model's turn ends, CMD runs in the sandbox (repo folder, `bash -lc`, up to 10 minutes;
+  server setting `UNTIL_CHECK_SECS`). Exit code 0 = the run is done.
+- Otherwise the same session gets a short "go on" message with the check and the end of its output,
+  in the same run: the job keeps its slot and its sandbox. At most N times, never past the run's
+  time limit, and only while at least a minute is left. `again: 0` only checks.
+- If the check still fails at the end, the run is **`unfinished`**: not `done`, not `failed`. The
+  branch and result.md are kept. Steps after it are cancelled, unless they have `after_any: true` or
+  a condition that asks for this state with `==`: `if: status(build) == unfinished`.
+- A turn that fails (an error, a usage limit) ends the run `failed` as before, and one that reaches
+  the time limit ends it `timed_out`; the check doesn't change that.
+- `ap status`, `ap result`, `ap chain status` and the dashboard show the extra turns. Every turn's
+  tokens and cost count. `ap chain resume` continues an unfinished step with the same check.
+- The model sees the check and could edit what it reads. Check something that is hard to satisfy
+  without doing the work (tests, a checklist plus a build), and keep a review step after it.
+- After a server update that brings this feature: a followup queued on a job whose runner was started
+  before the update runs without its check.
+- Script steps (`run:`) have no model turn, so no `until:`. CMD is taken as written: placeholders
+  like `{{branch:STEP}}` are not filled in. Quote it in YAML if it contains `: `, ` #` or starts with `!`.
+
 ## Artifacts
 `artifacts: [dist/*.zip, target/release/app.exe]` on a job step (or `ap start --artifacts "…"`):
 after each run, the matching files (paths and globs relative to the repo, `**` works; no spaces,
@@ -191,7 +228,7 @@ With `NOTIFY_URL` set on the server (e.g. an ntfy topic), every finished chain s
 with each step's state, the findings and the cost, so nobody has to keep `ap chain wait` open.
 
 ## Resume and changing waiting steps
-- `ap chain resume ID`: finished steps keep their results; failed, timed-out or stopped steps
+- `ap chain resume ID`: finished steps keep their results; failed, timed-out, stopped or unfinished steps
   continue as a fresh followup in their sandbox (a script step runs its command again), or from
   the start if they never got one; steps cancelled because of them wait again.
 - After a server restart this happens by itself for runs that were interrupted (`AUTO_RESUME`).
@@ -206,7 +243,7 @@ FINDINGS: 3 (high 1, medium 1, low 1)
 ```
 Conditions are tiny on purpose: `TERM (and|or TERM)*`, where a term compares two operands with
 `== != > < >= <=`. Operands: `findings(STEP)`, `findings_high(STEP)`, `findings_medium(STEP)`,
-`findings_low(STEP)`, `status(STEP)`, `exit(STEP)` (a script step's exit code), a number or a word (`done`, `failed`, …). `and` binds
+`findings_low(STEP)`, `status(STEP)`, `exit(STEP)` (a script step's exit code), a number or a word (`done`, `failed`, `unfinished`, …). `and` binds
 tighter than `or`; there are no parentheses and no shell. Examples:
 ```
 findings(review) > 0
@@ -221,6 +258,9 @@ B=$(echo "..." | ap start --profile large --desc "Implement the change")
 R=$(echo "Review {{base:$B}}..{{branch:$B}} … FINDINGS line" | ap start --profile small --base-job "$B" --desc "Review the change")
 ap followup "$B" --after "$R" --if "findings($R) > 0" --message-file fix.md --desc "Fix the review findings"   # fix.md may use {{result:$R}}
 ```
+
+`--after` also takes a queued followup, `ID#fN` (the Nth followup of a job, as `ap chain status` shows
+it): `ap start --after "$B#f1" …` waits for that followup, not for the job's first run.
 
 ## How steps are scheduled
 - A chain that has started keeps its place in the queue: its next steps go ahead of work that

@@ -491,6 +491,10 @@ h2 { font-size: 1.12rem; font-weight: 650; margin: 1.75rem 0 0.3rem; letter-spac
   border-color: color-mix(in srgb, var(--failed) 75%, transparent);
   background: color-mix(in srgb, var(--failed) 18%, var(--surface));
 }
+.tl-bar.unfinished {
+  border-color: color-mix(in srgb, var(--queued) 75%, transparent);
+  background: color-mix(in srgb, var(--queued) 18%, var(--surface));
+}
 .tl-bar.stopped, .tl-bar.skipped {
   border-color: var(--stopped);
   background: color-mix(in srgb, var(--stopped) 14%, var(--surface));
@@ -652,6 +656,7 @@ h2 { font-size: 1.12rem; font-weight: 650; margin: 1.75rem 0 0.3rem; letter-spac
 .lane-key .k-done { border-color: var(--done); background: color-mix(in srgb, var(--done) 22%, transparent); }
 .lane-key .k-archived { border: 1px dashed var(--done); background: color-mix(in srgb, var(--done) 14%, transparent); opacity: 0.85; }
 .lane-key .k-failed { border-color: var(--failed); background: color-mix(in srgb, var(--failed) 22%, transparent); }
+.lane-key .k-unfinished { border-color: var(--queued); background: color-mix(in srgb, var(--queued) 22%, transparent); }
 
 .lane-list {
   display: none;
@@ -733,7 +738,7 @@ h2 { font-size: 1.12rem; font-weight: 650; margin: 1.75rem 0 0.3rem; letter-spac
   white-space: nowrap;
 }
 .state.running, .state.starting { color: var(--running); }
-.state.queued { color: var(--queued); }
+.state.queued, .state.unfinished { color: var(--queued); }
 .state.waiting, .state.pending, .state.planned { color: var(--waiting); }
 .state.done { color: var(--done); }
 .state.failed, .state.timed_out, .state.cancelled { color: var(--failed); }

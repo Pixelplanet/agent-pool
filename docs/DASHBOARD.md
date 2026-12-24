@@ -335,7 +335,7 @@ a few jq calls per step. With dozens of chains that took 10-15 s per snapshot, s
 behind. Two things keep it short (about 1 s for 40 chains, most of it the 1 s CPU sample of
 `agentpool-vmstat`, which now runs in the background together with `sbx ls`):
 - **Chain cache:** the collector sets `AGENTPOOL_SNAPSHOT_CACHE=/var/lib/agent-pool-dash/.chain-cache`.
-  A chain whose steps are all final (done, skipped, failed, timed out, stopped, cancelled, deleted)
+  A chain whose steps are all final (done, skipped, unfinished, failed, timed out, stopped, cancelled, deleted)
   is stored there with a key made of the inode, size and mtime of every file its line is built
   from: the chain file, its jobs' `meta.json` and `result.N.md`, the root config and `agentctl`
   itself. Any change (a resume, `chain set`, a deleted job, a new result, a config change) misses the
@@ -411,7 +411,7 @@ deleting `$STATE_DIR/jobs/<id>`:
   start time ("matched by heuristic"), because sbx doesn't expose a direct link. "Not matched"
   with no running job means an orphan VM, which also shows up as a warning.
 - **Chains and jobs:** everything running, queued or waiting.
-  - **Chains**, step by step: each step's sandbox, peak RAM (or current use while it runs, and OOM kills), requested model and effort, run limit, state,
+  - **Chains**, step by step: each step's sandbox, peak RAM (or current use while it runs, and OOM kills), requested model and effort, run limit, state (with the extra turns and the check's result for a repeat-until-done step),
     times, output tokens and findings, and why steps were skipped or cancelled.
   - The number in the Sandbox column counts the chain's sandboxes. A filled number is the step
     that creates the sandbox; a dashed one is a later step that continues in it (`followup_of`).
@@ -431,7 +431,7 @@ deleting `$STATE_DIR/jobs/<id>`:
   - Chains with steps still running, queued or waiting are listed in full. Once no step can run
     any more, a chain moves to **Finished chains** (latest 20, most recent first) as one line with
     its result, when it finished, its step counts and output tokens; click it for the steps.
-    The result is `done` unless a step failed, timed out, was stopped or cancelled. A skipped
+    The result is `done` unless a step failed, timed out, stayed unfinished, was stopped or cancelled. A skipped
     step (its condition was false) counts as fine.
 - **Finished & history:** unifies finished jobs still on disk with archived deleted runs from
   `history.jsonl`, filterable by source (`All` / `On disk` / `Deleted`), status, time range, and text

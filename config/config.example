@@ -48,6 +48,10 @@ JOB_MAX_TIMEOUT_SECS=43200
 # Reserved at the end of a run for a wrap-up turn (commit, push, write result.md); only used
 # when the run's limit is at least 4x this. 0 disables it.
 WRAPUP_SECS=600
+# Repeat until done (--until CMD): the longest one check may take, and the least time that must be
+# left in the run for another turn.
+UNTIL_CHECK_SECS=600
+UNTIL_MIN_TURN_SECS=60
 # Finished jobs nobody deleted are removed after this many days (agentctl gc).
 JOB_TTL_DAYS=7
 # --- Job history (dashboard & ap history) ---------------------------------

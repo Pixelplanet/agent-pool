@@ -17,7 +17,7 @@ Commands:
   rule. `ssh agent-pool agentctl provider list` lists providers, `agentctl agy|codex|vibe status` the
   harnesses. `result` shows the model actually used.
 - `ssh agent-pool agentctl list [--mine]`, `status ID`, `logs ID --tail 40`, `result ID`
-- `ssh agent-pool agentctl wait ID --timeout 540` — exit 0 done, 1 failed, 124 still running
+- `ssh agent-pool agentctl wait ID --timeout 540` — exit 0 done, 1 failed or unfinished, 124 still running
 - `ssh agent-pool agentctl followup ID <<'EOF' ... EOF` — continue the same worker conversation
 - `ssh agent-pool agentctl delete ID [--remote-branch]` — only when the user says the job is finished (you can only delete jobs you started). `--remote-branch` also deletes `agent/ID` on GitHub; use it once the branch is merged or discarded.
 

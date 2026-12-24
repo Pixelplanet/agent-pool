@@ -118,7 +118,7 @@ end with a `FINDINGS:` line; the fix is a `followup_of` the build (warm sandbox)
 `fresh: true` (new conversation: much cheaper than resuming the build's) and
 `if: findings(review) > 0`. Put shared context in one file and list it in `brief_files`.
 Report the chain's step table like a single start. Wait with `ap chain wait <chain-id> --timeout 540`
-(exit 0 = all done/skipped, 1 = a step failed, 124 = still running), then report with
+(exit 0 = all done/skipped, 1 = a step failed or stayed unfinished, 124 = still running), then report with
 `ap chain report <chain-id>` (times, waits, tokens, findings), `ap chain results <chain-id>`
 (every step's result) and `ap chain fetch <chain-id>` (all branches).
 
@@ -127,8 +127,13 @@ command in the sandbox with no model: tests, builds, benchmarks as gates at no t
 code 0 = done, otherwise failed; `{{result:STEP}}` holds the output tail, `exit(STEP)` works in `if:`.
 Put a test gate after the build (`followup_of: build`) and let the fix step run on `exit(test) != 0`.
 
+**Repeat until done** (`until: CMD` and `again: N` on a step; `--until 'CMD' --max-turns-again N` on `ap start`
+and `ap followup`): when the model ends its turn, CMD runs in the sandbox; exit 0 = done, otherwise the same
+session goes on, at most N more turns. Still failing = `unfinished`. Use it for models that tend to stop
+after a plan (Vibe), with a check that only passes when the work is done (`docs/CHAINS.md`).
+
 **When a chain didn't finish:** steps interrupted by a server restart resume by themselves. For a
-failed or timed-out step, `ap chain resume <chain-id>` continues it in its sandbox and re-arms the
+failed, timed-out or unfinished step, `ap chain resume <chain-id>` continues it in its sandbox and re-arms the
 steps that were cancelled because of it. `ap chain set <chain-id> STEP --model M` changes a step that
 hasn't started (a followup step keeps its job's provider).
 
@@ -141,7 +146,7 @@ Jobs often take 10-60+ minutes. Loop on:
 ```
 ap wait <id> --timeout 540
 ```
-Exit 0 = done, 1 = failed/stopped, 124 = still running (call again). Use `ap logs <id> --tail 30` if you want to check progress.
+Exit 0 = done, 1 = failed/stopped/timed_out/unfinished, 124 = still running (call again). Use `ap logs <id> --tail 30` if you want to check progress.
 
 ## 5. Report
 On completion run `ap fetch <id>` to fetch `origin/agent/<id>` and summarize. Return to the caller:

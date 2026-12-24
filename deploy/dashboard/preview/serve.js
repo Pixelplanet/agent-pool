@@ -46,7 +46,8 @@ function summarize(arr) {
     done: arr.filter(j => j.status === "done").length,
     failed: arr.filter(j => j.status === "failed").length,
     timed_out: arr.filter(j => j.status === "timed_out").length,
-    other: arr.filter(j => !["done", "failed", "timed_out"].includes(j.status)).length,
+    unfinished: arr.filter(j => j.status === "unfinished").length,
+    other: arr.filter(j => !["done", "failed", "timed_out", "unfinished"].includes(j.status)).length,
     runs: arr.reduce((s, j) => s + (j.runs || 0), 0),
     run_s: arr.reduce((s, j) => s + rdur(j), 0),
     input_tokens: arr.reduce((s, j) => s + ((j.tokens_total && j.tokens_total.input) || 0), 0),
@@ -434,6 +435,16 @@ function snapshot() {
     Object.assign(x.c.steps[0], { state: "timed_out", run: 1, model: "claude-sonnet-5-5", usage: u1, line: stepLine("build", x.build, "timed_out") });
     x.c.steps.slice(1).forEach(st => Object.assign(st, { state: "cancelled", reason: `predecessor ${x.build.id} ended timed_out` }));
 
+    const un = chain("c-20261208-130102-31cd", "parser-parts", 9000, { hms: "130103", sfx: "7d41", model: "sonnet", limit: 3600, r1: ["130104", "a7c2"], rr: ["130105", "f013"] }, false);
+    const chk = { again: 3, again_max: 3, until_ok: false };
+    const why = "not finished: the check still fails (exit code 1) after 3 extra turn(s); no extra turns left";
+    run(un.build, 1, "start", "unfinished", 8990, Object.assign({ finished_at: now - 6200, usage: u1 }, chk));
+    Object.assign(un.build, { status: "unfinished", error: why, started_at: now - 8990, finished_at: now - 6200, branch_pushed: true, tokens_total: u1, cost_usd: 0.42 });
+    un.build.followups[0] = Object.assign(un.build.followups[0], { status: "cancelled", reason: "a predecessor didn't end done" });
+    [un.reviews[0], un.rr].forEach(j => Object.assign(j, { status: "cancelled", waiting_for: null, finished_at: now - 6195, error: `predecessor ${un.build.id} ended unfinished` }));
+    Object.assign(un.c.steps[0], Object.assign({ state: "unfinished", reason: why, run: 1, model: "claude-sonnet-5-5", usage: u1, line: stepLine("build", un.build, "unfinished") }, chk));
+    un.c.steps.slice(1).forEach(st => Object.assign(st, { state: "cancelled", reason: `predecessor ${un.build.id} ended unfinished` }));
+
     const solo = job(jid("150210", "4c1e"), "small", { label: "agent-pool", repo: "Pixelplanet/agent-pool", model: "haiku", limit: 3600, queued_at: now - 330, created_at: now - 330,
       description: "Add usage-limit hold parsing to the Codex harness" });
     running(solo, 300);
@@ -486,7 +497,7 @@ function snapshot() {
   };
   jobs.forEach(j => { delete j.limit; });
 
-  const liveFin = jobs.filter(j => ["done", "failed", "timed_out", "stopped", "cancelled", "skipped"].includes(j.status));
+  const liveFin = jobs.filter(j => ["done", "unfinished", "failed", "timed_out", "stopped", "cancelled", "skipped"].includes(j.status));
   const allFin = archived.concat(liveFin);
   const tsOf = j => j.finished_at || j.deleted_at || j.created_at || 0;
   const rdur = j => {

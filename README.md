@@ -384,7 +384,7 @@ budget and survive a restart. Reference: [docs/CHAINS.md](docs/CHAINS.md); examp
 
 ## Job lifecycle
 ```
-waiting ─► queued ─► starting ─► running ─► done | failed | timed_out   (VM stopped, disk kept)
+waiting ─► queued ─► starting ─► running ─► done | unfinished | failed | timed_out   (VM stopped, disk kept)
    └─► cancelled (predecessor didn't succeed) | skipped (condition false)
    ▲                     │
    └──── followup ◄──────┘          stop: running/queued ─► stopped
@@ -396,6 +396,8 @@ delete --remote-branch: first deletes agent/<id> on GitHub, from inside the job'
 `timed_out` means the run hit its limit. The worker knows its deadline; for limits of 40 min or
 more it gets a short wrap-up turn (`WRAPUP_SECS`, default 10 min) to commit, push and write
 result.md. Its commits and tokens are kept, and `ap followup` continues it.
+`unfinished` means the model ended its turn, but the check given with `--until CMD` still fails after
+the allowed extra turns (`--max-turns-again N`; docs/CHAINS.md, "Repeat until done").
 
 Server files: `/var/lib/agent-pool/jobs/<id>/`
 - `meta.json`

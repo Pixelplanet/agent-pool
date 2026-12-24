@@ -118,6 +118,7 @@ cmd_start() {
     --harness) extra+=(--harness "$2"); shift 2;;
     --provider) extra+=(--provider "$2"); shift 2;; --subagents|--ultracode|--allow-large-files) extra+=("$1"); shift;;
     --run) extra+=(--script-b64 "$(b64 "$2")"); runcmd=$2; shift 2;;
+    --until) extra+=(--until-b64 "$(b64 "$2")"); shift 2;; --max-turns-again) extra+=(--max-turns-again "$2"); shift 2;;
     --artifacts) extra+=(--artifacts-b64 "$(b64 "$2")"); shift 2;;   # globs: ssh only passes [A-Za-z0-9...]
     --repo) repo=$2; shift 2;; --base) base=$2; shift 2;; --profile) profile=$2; shift 2;;
     --pr) pr=true; shift;; --include-untracked) untracked=true; shift;;
@@ -184,6 +185,7 @@ cmd_followup() {
   while (($#)); do case $1 in
     --if) args+=(--if-b64 "$(b64 "$2")"); shift 2;;
     --desc) [[ -z "$2" ]] || args+=(--desc-b64 "$(b64 "$2")"); shift 2;;   # empty: ssh would drop the word
+    --until) args+=(--until-b64 "$(b64 "$2")"); shift 2;;
     --message-file) msg=$2; shift 2;;
     --run) args+=(--script-b64 "$(b64 "$2")"); msg=/dev/null; runcmd=$2; shift 2;;
     *) args+=("$1"); shift;; esac; done
@@ -416,7 +418,11 @@ ap - send work to agent-pool workers (run inside a git repo)
                                   (--desc: a new description when the work changes; else it keeps its own)
                                   (--fresh: same sandbox, new conversation with the last result.md)
                                   (message on stdin or --message-file F)
-  ap start ... --after J[,J] [--after-any] [--if 'findings(J) > 0'] [--base-job J]
+  ap start|followup ... --until 'CMD' [--max-turns-again N]   repeat until done: when the model ends its turn, CMD runs in
+                                  the sandbox (repo folder); exit 0 = done, else the same session goes on, at most N more
+                                  turns (default 3) within the time limit; still failing = state "unfinished"
+                                  (flow keys until:, again:)
+  ap start ... --after J[,J] [--after-any] [--if 'findings(J) > 0'] [--base-job J]   (J: a job id, or ID#fN = its Nth followup)
                                   wait for other jobs; start from a job's pushed branch
   ap flow start FLOW.yaml|TEMPLATE [--var K=V]   create a build -> review -> fix flow (alias: chain; docs/CHAINS.md)
                                   (give the flow a top-level description: and each step one)

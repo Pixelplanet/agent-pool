@@ -18,6 +18,7 @@ POOL_CPUS=16; POOL_MEM_GB=32
 PROFILE_review="1 2"; PROFILE_small="2 4"; PROFILE_medium="4 8"; PROFILE_large="6 14"; PROFILE_huge="12 24"
 DEFAULT_PROFILE=medium
 JOB_TIMEOUT_SECS=10800; JOB_MAX_TIMEOUT_SECS=43200; JOB_MIN_TIMEOUT_SECS=60; WRAPUP_SECS=600
+UNTIL_CHECK_SECS=600; UNTIL_MIN_TURN_SECS=60   # --until: longest check; no extra turn with less time left than this
 JOB_TTL_DAYS=7; STARVATION_SECS=600; RESPAWN_GRACE_SECS=30; RUNNER_SPAWN=auto
 # Live host headroom (0 disables a check). See config.example.
 HOST_MIN_FREE_MEM_GB=8; HOST_MAX_LOAD_PCT=0; HOST_RECENT_START_SECS=120
@@ -754,7 +755,17 @@ desc_b64() {
 }
 
 hm() { local s=$1; if (( s % 3600 == 0 )); then echo "$((s / 3600))h"; elif (( s >= 3600 )); then echo "$((s / 3600))h$(( s % 3600 / 60 ))m"; else echo "$((s / 60))m"; fi; }
-is_final() { case "$1" in done|failed|stopped|timed_out|cancelled|skipped) return 0;; *) return 1;; esac; }
+is_final() { case "$1" in done|unfinished|failed|stopped|timed_out|cancelled|skipped) return 0;; *) return 1;; esac; }
+# --until CMD / --max-turns-again N (docs/CHAINS.md, "Repeat until done").
+UNTIL_AGAIN_DEFAULT=3; UNTIL_AGAIN_MAX=50
+until_why() {   # CMD N SCRIPT: prints what is wrong with the options, nothing when they are fine
+  if [[ -z "$1" ]]; then [[ -z "$2" ]] || echo "--max-turns-again needs --until CMD"; return 0; fi
+  if [[ -n "$3" ]]; then echo "--until is for a model's turn; a script step has none"
+  elif [[ ! "$1" =~ [^[:space:]] ]]; then echo "--until is empty"
+  elif (( ${#1} > 2000 )); then echo "--until is too long (at most 2000 characters; put a longer check into a script in the repo)"
+  elif [[ -n "$2" ]] && ! { [[ "$2" =~ ^[0-9]{1,3}$ ]] && (( 10#$2 <= UNTIL_AGAIN_MAX )); }; then echo "--max-turns-again must be 0..$UNTIL_AGAIN_MAX"; fi
+}
+check_until() { local w; w=$(until_why "$2" "$3" "$4"); [[ -z "$w" ]] || die "$1: $w"; }
 check_timeout() {   # validates a per-job run limit in seconds
   [[ "$1" =~ ^[0-9]+$ ]] && (( $1 >= JOB_MIN_TIMEOUT_SECS && $1 <= JOB_MAX_TIMEOUT_SECS )) \
     || die "--timeout must be $JOB_MIN_TIMEOUT_SECS..$JOB_MAX_TIMEOUT_SECS seconds ($(hm "$JOB_MAX_TIMEOUT_SECS") max)"
@@ -1034,7 +1045,7 @@ _reap_one() {   # under lock; prints "stop <sandbox>" or "respawn"
   fi
   case "$st" in starting|running) ;; *) return 0;; esac
   _mset "$id" --argjson t "$(now)" '.status="failed" | .error="runner process died (server restart?)" | .finished_at=$t | .pending=null | .interrupted=true
-    | (if .start_outcome == null and ((.run_log // []) | length) <= 1 then .start_outcome = "failed" else . end)
+    | (if .start_outcome == null and all((.run_log // [])[]; .kind == "start") then .start_outcome = "failed" else . end)
     | (if .current_entry != null then (.current_entry as $n | .followup_queue |= map(if .n == $n then .status = "failed" else . end)) | .current_entry = null else . end)'
   echo "stop $(jq -r .sandbox "$m")"
 }
@@ -1457,6 +1468,73 @@ cmd_artifacts() {   # ID [--run N]: the tar of a run's artifacts on stdout (late
   cat "$f"
 }
 
+# ---------- repeat until done (--until CMD --max-turns-again N) ----------
+# A model may end its turn with a message that is only a plan. With --until the run is done only when
+# CMD exits 0 in the sandbox; otherwise the same session gets a "go on" message, in the same run.
+# The harness runners call run_until after their main turn, with a function that sends one message to
+# the session. It works on the runner's variables rc, sid and xenv (dynamic scope); each extra turn
+# starts a new segment of the job log (.turn_marks), so finalize counts every turn's usage by itself.
+until_check() {   # ID SB DEADLINE: runs the check once, records and logs its result; 0 = passed
+  local id=$1 sb=$2 dl=$3 d="$JOBS/$1" n cmd secs left crc
+  n=$(mget "$id" .runs); cmd=$(mget "$id" '.run_log[-1].until')
+  left=$(( dl - $(now) - 25 )); secs=$(( left < UNTIL_CHECK_SECS ? left : UNTIL_CHECK_SECS )); (( secs >= 5 )) || secs=5
+  # The time limit is set inside the VM too, so that a check that hangs does not run on there.
+  timeout --signal=TERM --kill-after=5 "$((secs + 10))" "$SBX" exec -w "$SB_REPO" "${xenv[@]}" "$sb" timeout -k 5 "$secs" bash -lc "$cmd" </dev/null 2>&1 \
+    | tail -c 20000 > "$d/until.$n.log"
+  crc=${PIPESTATUS[0]}; (( crc == 137 )) && crc=124
+  mset "$id" --argjson c "$crc" '.run_log[-1].until_exit=$c | .run_log[-1].until_ok=($c == 0)'
+  jq -cn --argjson c "$crc" --argjson k "$(mget "$id" '.run_log[-1].again | tostring')" '{type: "agent-pool.until", exit_code: $c, again: $k}' >> "$d/log.jsonl"
+  if (( crc == 0 )); then log "check passed: the run is done"
+  elif (( crc == 124 )); then log "check did not finish within ${secs}s: counts as not done"
+  else log "check failed (exit $crc)"; fi
+  return "$crc"
+}
+until_exit_text() { if (( $1 == 124 )); then echo "hit its time limit"; else echo "exit code $1"; fi; }
+run_until() {   # ID SB DEADLINE RESERVE TURN_FN
+  local id=$1 sb=$2 dl=$3 grace=$4 fn=$5 d="$JOBS/$1" h n cmd max k=0 crc left from size f why res
+  cmd=$(mget "$id" '.run_log[-1].until'); [[ -n "$cmd" ]] || return 0
+  h=$(job_harness "$id"); n=$(mget "$id" .runs); max=$(mget "$id" '.run_log[-1].again_max | tostring')
+  from=$(mget "$id" '.log_offset | tostring')
+  while (( rc == 0 )); do
+    # A turn that failed although its CLI exited 0 is a failed run (finalize), not an unfinished one.
+    size=$(stat -c %s "$d/log.jsonl")
+    if ! segment_usage "$d/log.jsonl" "$from" "$size" "$h" null null | jq -e '.source == "result" and .is_error != true' >/dev/null 2>&1; then
+      log "the turn ended with an error; the check is not run"; return 0
+    fi
+    # The check may use half of the wrap-up reserve at most: leftovers may still have to be committed.
+    res=$(( grace / 2 )); (( res > 0 || dl - $(now) <= 120 )) || res=60
+    crc=0; until_check "$id" "$sb" "$((dl - res))" || crc=$?
+    (( crc != 0 )) || return 0
+    left=$(( dl - $(now) - (grace > 15 ? grace : 15) ))
+    why=""
+    if (( k >= max )); then why="no extra turns left"
+    elif [[ -z "$sid" ]]; then why="no session to continue"
+    elif (( left < UNTIL_MIN_TURN_SECS || left < 30 )); then why="no time left for another turn"; fi
+    if [[ -n "$why" ]]; then
+      log "not done: $why"
+      mset "$id" --arg w "$why" '.run_log[-1].until_note=$w'; return 0
+    fi
+    k=$((k + 1)); f="$d/again.$n.$k.md"
+    { printf '(agent-pool) You ended your turn, but the work is not finished: the check that decides it still fails (%s). The check:\n\n%s\n' "$(until_exit_text "$crc")" "$cmd"
+      if [[ -s "$d/until.$n.log" ]]; then printf '\nThe end of its output:\n\n'; tail -n 20 "$d/until.$n.log" | tail -c 3000; fi
+      printf '\nGo on with the task now, and do the work instead of only describing the next steps. Do not change the check or work around it. When the task is done, commit and push to %s and bring %s/result.md up to date. This is extra turn %s of at most %s; the run is stopped at %s.\n' \
+        "$(mget "$id" .branch)" "$SB_JOB" "$k" "$max" "$(date -u -d "@$dl" '+%H:%M UTC')"
+    } > "$f"
+    from=$(stat -c %s "$d/log.jsonl")
+    mset "$id" --argjson k "$k" --argjson m "$from" '.run_log[-1].again=$k | .run_log[-1].turn_marks=((.run_log[-1].turn_marks // []) + [$m])'
+    log "extra turn $k of $max (time left ${left}s)"
+    "$fn" "$f" "$left"
+    [[ -z "$sid" ]] || mset "$id" --arg s "$sid" '.session_id=$s'
+  done
+  return 0
+}
+# After a wrap-up turn that committed leftovers: the check may pass now.
+until_recheck() {   # ID SB DEADLINE
+  jq -e '.run_log[-1] | .until != null and .until_ok == false' "$JOBS/$1/meta.json" >/dev/null 2>&1 || return 0
+  (( $3 - $(now) >= 30 )) || return 0
+  until_check "$@" || true
+}
+
 # Dispatch an agent turn to the job's configured harness.
 run_agent() {
   local h; h=$(job_harness "$1")
@@ -1556,6 +1634,11 @@ run_agy() {
     <"$jsonl" >>"$d/log.jsonl" || rc=$?
   sid=$(tail -c +"$((off + 1))" "$d/log.jsonl" | jq -rR 'fromjson? | objects | (.conversation_id // .result.conversation_id // .step_update.conversation_id // empty)' | tail -1) || true
   [[ -n "$sid" ]] && mset "$id" --arg s "$sid" '.session_id=$s'
+  again_agy() {   # MESSAGE_FILE SECS
+    jq -cn --rawfile c "$1" '{event: "user", message: {content: $c}}' > "$1.jsonl"
+    timeout --signal=TERM --kill-after=15 "$2" "$SBX" exec -i -w "$SB_REPO" "${xenv[@]}" "$sb" "${basecmd[@]}" --conversation "$sid" <"$1.jsonl" >>"$d/log.jsonl" || rc=$?
+  }
+  run_until "$id" "$sb" "$(mget "$id" '.run_log[-1].deadline')" "$grace" again_agy
   local mid; mid=$(stat -c %s "$d/log.jsonl")
   mset "$id" --argjson m "$mid" '.run_log[-1].log_main_end=$m'
   if (( rc == 124 || rc == 137 )); then
@@ -1717,6 +1800,10 @@ run_codex() {
   fi
   local nsid; nsid=$(tail -c +"$((off + 1))" "$d/log.jsonl" | jq -rR 'fromjson? | objects | select(.type == "thread.started") | .thread_id // empty' | head -1) || true
   [[ -n "$nsid" ]] && { sid=$nsid; mset "$id" --arg s "$sid" '.session_id=$s'; }
+  again_codex() {   # MESSAGE_FILE SECS
+    timeout --signal=TERM --kill-after=15 "$2" "$SBX" exec -i -w "$SB_REPO" "${xenv[@]}" "$sb" "${base[@]}" resume "$sid" - <"$1" >>"$d/log.jsonl" || rc=$?
+  }
+  run_until "$id" "$sb" "$dl" "$grace" again_codex
   local mid; mid=$(stat -c %s "$d/log.jsonl")
   mset "$id" --argjson m "$mid" '.run_log[-1].log_main_end=$m'
   local wrap=""
@@ -1758,6 +1845,7 @@ run_codex() {
     timeout --signal=TERM --kill-after=15 "$grace" "$SBX" exec -i -w "$SB_REPO" "${xenv[@]}" "$sb" "${base[@]}" resume "$sid" - \
       <"$d/wrapup.$n.md" >>"$d/log.jsonl" || true
     mset "$id" '.run_log[-1].wrapup=true'
+    (( rc != 0 )) || until_recheck "$id" "$sb" "$dl"
   fi
   mem_watch_stop "$mw"
   $cache_on && cache_stats "$id" "$sb"
@@ -2125,6 +2213,10 @@ run_vibe() {
   fi
   sid=$VIBE_SID
   [[ -n "$sid" ]] && mset "$id" --arg s "$sid" '.session_id=$s'
+  again_vibe() {   # MESSAGE_FILE SECS
+    vibe_turn "$id" "$sb" "$2" 15 "$1" "$d/vibe-stderr.$n.again.txt" "$sid"; rc=$VIBE_RC; sid=${VIBE_SID:-$sid}
+  }
+  run_until "$id" "$sb" "$dl" "$grace" again_vibe
   local mid; mid=$(stat -c %s "$d/log.jsonl")
   mset "$id" --argjson m "$mid" '.run_log[-1].log_main_end=$m'
   local wrap=""
@@ -2154,6 +2246,7 @@ run_vibe() {
     printf '%s' "$wrap" > "$d/wrapup.$n.md"
     vibe_turn "$id" "$sb" "$grace" 15 "$d/wrapup.$n.md" "$d/vibe-stderr.$n.wrapup.txt" "$sid" || true
     mset "$id" '.run_log[-1].wrapup=true'
+    (( rc != 0 )) || until_recheck "$id" "$sb" "$dl"
   fi
   mem_watch_stop "$mw"
   $cache_on && cache_stats "$id" "$sb"
@@ -2258,6 +2351,12 @@ run_claude() {
     <"$prompt_file" >>"$d/log.jsonl" || rc=$?
   sid=$(tail -c +"$((off + 1))" "$d/log.jsonl" | jq -rR 'fromjson? | objects | .session_id // empty' | tail -1) || true
   [[ -n "$sid" ]] && mset "$id" --arg s "$sid" '.session_id=$s'
+  again_claude() {   # MESSAGE_FILE SECS
+    timeout --signal=TERM --kill-after=15 "$2" "$SBX" exec -i -w "$SB_REPO" "${xenv[@]}" "$sb" "${basecmd[@]}" --resume "$sid" <"$1" >>"$d/log.jsonl" || rc=$?
+    local s; s=$(tail -c +"$((off + 1))" "$d/log.jsonl" | jq -rR 'fromjson? | objects | .session_id // empty' | tail -1) || s=""
+    sid=${s:-$sid}
+  }
+  run_until "$id" "$sb" "$(mget "$id" '.run_log[-1].deadline')" "$grace" again_claude
   local mid; mid=$(stat -c %s "$d/log.jsonl")
   mset "$id" --argjson m "$mid" '.run_log[-1].log_main_end=$m'
   if (( rc == 124 || rc == 137 )); then
@@ -2307,6 +2406,28 @@ JQ_PROVIDER_COST='
     | if $pr then .cost_usd = (c(.; $pr.p) | r4) | .cost_basis = "estimate" else .cost_usd = null | .cost_basis = null end
   end'
 
+# The usage of two turns of a run added up (A, B: segment_usage objects, or {}).
+usage_sum() {   # A B
+  jq -cn --argjson a "$1" --argjson b "$2" '
+    def n(x): x // 0;
+    { source: ([$a.source, $b.source] | map(select(. != null and . != "none")) | unique | join(" + ") | if . == "" then "none" else . end),
+      input: (n($a.input) + n($b.input)), output: (n($a.output) + n($b.output)),
+      cache_write: (n($a.cache_write) + n($b.cache_write)), cache_read: (n($a.cache_read) + n($b.cache_read)),
+      turns: (n($a.turns) + n($b.turns)),
+      duration_s: (if $a.duration_s == null and $b.duration_s == null then null else n($a.duration_s) + n($b.duration_s) end),
+      cost_usd: (if $a.cost_usd == null and $b.cost_usd == null then null else n($a.cost_usd) + n($b.cost_usd) end) }
+    # Vibe own cost figure (information only, never billed; see JQ_VIBE_USAGE)
+    + (if $a.vibe_cost_usd != null or $b.vibe_cost_usd != null then {vibe_cost_usd: (n($a.vibe_cost_usd) + n($b.vibe_cost_usd))} else {} end)
+    + (if $a.usage_unknown == true or $b.usage_unknown == true then {usage_unknown: true} else {} end)
+    + (if $a.reasoning != null or $b.reasoning != null then {reasoning: (n($a.reasoning) + n($b.reasoning))} else {} end)
+    # Per-model tokens of both turns; only when every turn that used tokens has its breakdown.
+    + ([$a, $b] | map(select(.source != null and .source != "none")) as $s
+       | if ($s | length) > 0 and all($s[]; (.model_usage | type) == "object") then
+           {model_usage: (reduce ($s[].model_usage | to_entries[]) as $e ({};
+              .[$e.key] = (if .[$e.key] == null then $e.value else (.[$e.key] as $o | $o | with_entries(.value += ($e.value[.key] // 0))) end)))}
+         else {} end)'
+}
+
 # Never aborts: always records a terminal status and stops the VM.
 finalize() {
   local id=$1 rc=$2 kind=${3:-agent} d="$JOBS/$1" sb branch res="" pushed=false pr="" n off status="done"
@@ -2339,7 +2460,16 @@ finalize() {
     # total — the base is then unknown and no later turn may delta against an older one.
     ub=$(jq -c '.vibe_usage_last // null' "$d/meta.json" 2>/dev/null) || ub=null; [[ -n "$ub" ]] || ub=null
   fi
-  u1=$(segment_usage "$d/log.jsonl" "${off:-0}" "$mid" "$jh" "$ub" "$uro") || u1='{}'
+  # Extra turns (--until): the turns before the last one, each a segment of its own that ends at a mark.
+  local u0='{}' from=${off:-0} mark
+  for mark in $(jq -r --argjson a "$from" --argjson b "$mid" '(.run_log[-1].turn_marks // [])[] | numbers | select(. > $a and . < $b)' "$d/meta.json" 2>/dev/null); do
+    u1=$(segment_usage "$d/log.jsonl" "$from" "$mark" "$jh" "$ub" "") || u1='{}'
+    if [[ "$jh" == codex ]]; then ub=$(jq -c --argjson b "$ub" '.thread_total // $b' <<<"$u1" 2>/dev/null) || ub=null; [[ -n "$ub" ]] || ub=null; fi
+    if [[ "$jh" == vibe ]]; then ub=$(vibe_next_base "$ub" "$u1"); fi
+    u0=$(usage_sum "$u0" "$u1") || true
+    from=$mark
+  done
+  u1=$(segment_usage "$d/log.jsonl" "$from" "$mid" "$jh" "$ub" "$uro") || u1='{}'
   if [[ "$jh" == codex ]]; then ub=$(jq -c --argjson b "$ub" '.thread_total // $b' <<<"$u1" 2>/dev/null) || ub=null; [[ -n "$ub" ]] || ub=null; fi
   if [[ "$jh" == vibe ]]; then ub=$(vibe_next_base "$ub" "$u1"); fi
   u2=$(segment_usage "$d/log.jsonl" "$mid" "$size" "$jh" "$ub" "") || u2='{}'
@@ -2351,24 +2481,7 @@ finalize() {
     ub=$(jq -c --argjson b "$ub" '.thread_total // $b' <<<"$u2" 2>/dev/null) || ub=null
     [[ -z "$ub" || "$ub" == null ]] || mset "$id" --argjson b "$ub" '.codex_usage_last = $b' || true
   fi
-  use=$(jq -cn --argjson a "$u1" --argjson b "$u2" '
-    def n(x): x // 0;
-    { source: ([$a.source, $b.source] | map(select(. != null and . != "none")) | unique | join(" + ") | if . == "" then "none" else . end),
-      input: (n($a.input) + n($b.input)), output: (n($a.output) + n($b.output)),
-      cache_write: (n($a.cache_write) + n($b.cache_write)), cache_read: (n($a.cache_read) + n($b.cache_read)),
-      turns: (n($a.turns) + n($b.turns)),
-      duration_s: (if $a.duration_s == null and $b.duration_s == null then null else n($a.duration_s) + n($b.duration_s) end),
-      cost_usd: (if $a.cost_usd == null and $b.cost_usd == null then null else n($a.cost_usd) + n($b.cost_usd) end) }
-    # Vibe own cost figure (information only, never billed; see JQ_VIBE_USAGE)
-    + (if $a.vibe_cost_usd != null or $b.vibe_cost_usd != null then {vibe_cost_usd: (n($a.vibe_cost_usd) + n($b.vibe_cost_usd))} else {} end)
-    + (if $a.usage_unknown == true or $b.usage_unknown == true then {usage_unknown: true} else {} end)
-    + (if $a.reasoning != null or $b.reasoning != null then {reasoning: (n($a.reasoning) + n($b.reasoning))} else {} end)
-    # Per-model tokens of both turns; only when every turn that used tokens has its breakdown.
-    + ([$a, $b] | map(select(.source != null and .source != "none")) as $s
-       | if ($s | length) > 0 and all($s[]; (.model_usage | type) == "object") then
-           {model_usage: (reduce ($s[].model_usage | to_entries[]) as $e ({};
-              .[$e.key] = (if .[$e.key] == null then $e.value else (.[$e.key] as $o | $o | with_entries(.value += ($e.value[.key] // 0))) end)))}
-         else {} end)') || use='{}'
+  use=$(if [[ "$u0" == '{}' ]]; then usage_sum "$u1" "$u2"; else usage_sum "$(usage_sum "$u0" "$u1")" "$u2"; fi) || use='{}'
   local pv prices; pv=$(mget "$id" .provider)
   if [[ -n "$pv" ]]; then
     # Per model (docs/PROVIDERS.md): PROVIDER_x_PRICES="model=in,out,cache_write,cache_read
@@ -2430,17 +2543,24 @@ finalize() {
     if (( rc == 0 )); then status=done; elif (( rc == 124 )); then status=timed_out; else status=failed; fi
   elif (( rc == 124 )); then status=timed_out
   elif (( rc != 0 )); then status=failed
-  elif [[ "$(jq -r '.source' <<<"$u1")" != result ]] || [[ "$(jq -r '.is_error' <<<"$u1")" == true ]]; then status=failed; fi
+  elif [[ "$(jq -r '.source' <<<"$u1")" != result ]] || [[ "$(jq -r '.is_error' <<<"$u1")" == true ]]; then status=failed
+  elif jq -e '.run_log[-1] | .until != null and .until_ok != true' "$d/meta.json" >/dev/null 2>&1; then
+    # The turns ended normally, but the check (--until) still fails: a state of its own, not "done".
+    status=unfinished
+    u1_err=$(jq -r '.run_log[-1] | "not finished: the check still fails (" + (if .until_exit == 124 then "it hit its time limit" else "exit code \(.until_exit)" end)
+      + ") after \(.again) extra turn(s)" + (if .until_note then "; \(.until_note)" else "" end)' "$d/meta.json")
+  fi
   mset "$id" --arg st "$status" --argjson rc "$rc" --argjson t "$(now)" --argjson p "$pushed" --arg pr "$pr" \
        --argjson u "$use" --arg ds "$ds" --argjson run "$n" --arg kind "$kind" --arg uerr "$u1_err" \
        '.status=$st | .exit_code=$rc | .pending_script=null
         | (if $kind == "script" and $rc != 0 then .error = (if $rc == 124 then "script step hit its time limit" else "script step exited \($rc)" end)
            elif $kind == "script" then .error = null
+           elif $st == "unfinished" then .error = $uerr
            elif $st == "failed" and $uerr != "" and (.error == null or .error == "") then .error = $uerr
            else . end) | .finished_at=$t | .branch_pushed=$p | .pr_url=(if $pr=="" then .pr_url else $pr end)
         | .run_log[-1] += {status: $st, finished_at: $t, usage: $u, diffstat: (if $ds == "" then null else $ds end)}
         | (if .run_log[-1].kind == "start" then .start_outcome = $st else . end)
-        | (if .current_entry != null then (.current_entry as $n | .followup_queue |= map(if .n == $n then .status = $st | .run = $run else . end)) else . end)
+        | (if .current_entry != null then (.current_entry as $n | .followup_queue |= map(if .n == $n then .status = $st | .run = $run | (if $st == "unfinished" then .reason = $uerr else . end) else . end)) else . end)
         | .current_entry = null
         | .cost_usd=((.cost_usd // 0) + ($u.cost_usd // 0))
         | (if (.provider or (.harness == "vibe")) then
@@ -2454,6 +2574,7 @@ finalize() {
         | .tokens_total=(reduce (.run_log[] | .usage // {}) as $x ({input:0,output:0,cache_write:0,cache_read:0,turns:0};
             .input += ($x.input // 0) | .output += ($x.output // 0) | .cache_write += ($x.cache_write // 0)
             | .cache_read += ($x.cache_read // 0) | .turns += ($x.turns // 0)))
+        | .run_log[-1].error = (if $st == "done" then null else .error end)
         | .pending=null
         | .mem_now = null
         | (if (.run_log[-1].mem.oom_kills // 0) > 0 then
@@ -2525,7 +2646,13 @@ ref_state() {
     if [[ -z "$st" ]]; then echo missing; elif is_final "$st"; then echo "$st"; else echo pending; fi
   else
     st=$(jq -r '.start_outcome // empty' "$m")
-    if [[ -z "$st" ]]; then st=$(jq -r .status "$m"); is_final "$st" || st=pending; fi
+    # No recorded outcome, but the job is past its first run (a followup waits or runs): the first run
+    # is over all the same (two "start" runs: the first never got its sandbox ready). "pending" would make a followup that waits for it wait forever.
+    if [[ -z "$st" ]]; then
+      st=$(jq -r 'if .current_entry != null or .pending == "entry" or .pending == "followup" or any((.run_log // [])[]; .kind != "start")
+        then ([(.run_log // [])[] | select(.kind == "start")] | last | .status // "stopped" | if . == "running" then "stopped" else . end) else .status end' "$m")
+      is_final "$st" || st=pending
+    fi
     echo "$st"
   fi
 }
@@ -2533,7 +2660,7 @@ ref_state() {
 ref_run() {
   local r=$1 id=${1%%#*}
   if [[ "$r" == *"#f"* ]]; then jq -r --argjson n "${r##*#f}" '[(.followup_queue // [])[] | select(.n == $n) | .run] | first // empty' "$JOBS/$id/meta.json"
-  else jq -r 'if (.run_log // []) | length > 0 then .run_log[0].run else empty end' "$JOBS/$id/meta.json"; fi
+  else jq -r '[(.run_log // [])[] | select(.kind == "start") | .run] | last // empty' "$JOBS/$id/meta.json"; fi
 }
 ref_result_file() { local n; n=$(ref_run "$1"); [[ -n "$n" && -f "$JOBS/${1%%#*}/result.$n.md" ]] && echo "$JOBS/${1%%#*}/result.$n.md"; }
 
@@ -2635,7 +2762,7 @@ fill_placeholders() {
 # A waiting job (or queued followup) waits here for its predecessors, then is released to the
 # queue, or ends as cancelled / skipped / failed. Returns 0 if released.
 wait_and_release() {
-  local id=$1 d="$JOBS/$1" kind n after after_any cond refs r st bad="" skipped_dep="" all_final msg rc i=0
+  local id=$1 d="$JOBS/$1" kind n after after_any cond refs r st bad="" skipped_dep="" all_final msg rc i=0 unf_ok=""
   kind=$(mget "$id" .pending)
   read_deps() {   # re-read each round: chain resume may point them at a resumed step
     if [[ "$kind" == entry ]]; then
@@ -2648,6 +2775,9 @@ wait_and_release() {
     fi
     # A condition on a script step's exit code is meant for its failure too.
     [[ "$cond" == *"exit("* ]] && after_any=true
+    # A condition "status(X) == unfinished" is meant for that state of X (its --until check still fails).
+    unf_ok=" $(grep -oE 'status\([^()[:space:]]+\)[[:space:]]*==[[:space:]]*unfinished|unfinished[[:space:]]*==[[:space:]]*status\([^()[:space:]]+\)' <<<"$cond" \
+      | sed -E 's/.*status\(([^()]*)\).*/\1/' | tr '\n' ' ') "
     read -r -a refs <<<"$after"
   }
   # A step resumed by chain resume is a newer entry of the same job, and older entries may wait for
@@ -2674,6 +2804,7 @@ wait_and_release() {
       [[ "$st" == pending ]] && all_final=false
       # A skipped predecessor isn't a failure: this step then decides by its own condition.
       [[ "$st" == skipped ]] && skipped_dep=$r
+      [[ "$st" == unfinished && "$unf_ok" == *" $r "* ]] && continue
       [[ "$st" != pending && "$st" != done && "$st" != skipped && -z "$bad" ]] && bad="$r ended $st"
     done
     $all_final && break
@@ -2711,7 +2842,7 @@ wait_and_release() {
       | .pending_model=$e.model | .pending_effort=$e.effort
       | (if $e.model then .model=$e.model | .model_source="explicit" | .policy_avoid=($e.avoid // false) else . end) | (if $e.effort then .effort=$e.effort else . end)
       | (if $e.timeout then .timeout_secs=$e.timeout else . end) | .fresh_next=($e.fresh // false)
-      | .pending_script=($e.script // null)
+      | .pending_script=($e.script // null) | .pending_until=($e.until // null) | .pending_again=($e.again_max // null)
       | (if $e.description then .description=$e.description | .description_auto=($e.description_auto // false) | .pending_description=$e.description
          else .pending_description=null end)'
   else
@@ -2750,9 +2881,11 @@ _end_if_owner() {
   [[ -f "$JOBS/$id/meta.json" ]] && _owns "$id" "$tok" || return 1
   case "$(mget "$id" .status)" in queued|starting|running|waiting) ;; *) return 1;; esac
   if [[ "$st" == failed ]]; then
-    _mset "$id" --argjson t "$(now)" '.status="failed" | .error="runner aborted (see runner.log)" | .finished_at=$t | .pending=null'
+    _mset "$id" --argjson t "$(now)" '.status="failed" | .error="runner aborted (see runner.log)" | .finished_at=$t | .pending=null
+      | (if .start_outcome == null and all((.run_log // [])[]; .kind == "start") then .start_outcome = "failed" else . end)'
   else
-    _mset "$id" --argjson t "$(now)" '.status="stopped" | .finished_at=$t | .pending=null'
+    _mset "$id" --argjson t "$(now)" '.status="stopped" | .finished_at=$t | .pending=null
+      | (if .start_outcome == null and all((.run_log // [])[]; .kind == "start") then .start_outcome = "stopped" else . end)'
   fi
 }
 _next_entry() {
@@ -2796,7 +2929,7 @@ cmd_start() {
   local repo="" base="main" profile="$DEFAULT_PROFILE" owner="${CALLER:-local}" pr=false
   local brief_src="" pkg_src="" setup_src="" timeout_s="" label="" model="" effort="" priority="normal"
   local after="" after_any=false cond="" base_job="" chain="" step="" token="" provider="" harness=claude subagents=false ultracode=false large=false script="" arts=""
-  local desc="" desc_auto=false
+  local desc="" desc_auto=false until="" again=""
   while (($#)); do case $1 in
     --client-token) token=$2; shift 2;;
     --desc) desc=$2; shift 2;; --desc-b64) desc=$(desc_b64 "$2") || exit 2; shift 2;;
@@ -2804,6 +2937,8 @@ cmd_start() {
     --harness) harness=$2; shift 2;;
     --provider) provider=$2; shift 2;; --subagents) subagents=true; shift;; --ultracode) ultracode=true; subagents=true; shift;;
     --allow-large-files) large=true; shift;;
+    --until) until=$2; shift 2;; --until-b64) until=$(printf '%s' "$2" | base64 -d 2>/dev/null) || die "bad --until-b64"; shift 2;;
+    --max-turns-again) again=$2; shift 2;;
     --artifacts) arts=$2; shift 2;;
     --artifacts-b64) arts=$(printf '%s' "$2" | base64 -d 2>/dev/null) || die "bad --artifacts-b64"; shift 2;;
     --script-b64) script=$(printf '%s' "$2" | base64 -d 2>/dev/null) || die "bad --script-b64"; shift 2;;
@@ -2872,6 +3007,7 @@ cmd_start() {
   read -r cpus mem <<<"$spec"
   (( cpus <= POOL_CPUS && mem <= POOL_MEM_GB )) || die "start: profile '$profile' ($cpus cpu/$mem GB) is larger than the pool ($POOL_CPUS cpu/$POOL_MEM_GB GB)"
   [[ -z "$timeout_s" ]] || check_timeout "$timeout_s"
+  check_until start "$until" "$again" "$script"; [[ -z "$until" ]] || again=${again:-$UNTIL_AGAIN_DEFAULT}
   [[ -n "$brief_src$pkg_src" ]] || die "start: need --brief -|FILE or --package -"
   if [[ -n "$token" ]]; then token_begin "$token" || return 0; fi
 
@@ -2913,7 +3049,8 @@ cmd_start() {
         --arg to "$timeout_s" --argjson t "$(now)" --arg model "$model" --arg effort "$effort" --arg pri "$priority" \
         --arg after "$after" --argjson aany "$after_any" --arg cond "$cond" --arg bj "$base_job" --arg chain "$chain" --arg step "$step" \
         --arg prov "$provider" --arg harness "$harness" --argjson sub "$subagents" --argjson uc "$ultracode" --argjson large "$large" --arg script "$script" --arg arts "$arts" \
-        --arg msrc "$msrc" --argjson prev "$(policy_rev)" --argjson pavoid "$pavoid" --arg desc "$desc" --argjson dauto "$desc_auto" '
+        --arg msrc "$msrc" --argjson prev "$(policy_rev)" --argjson pavoid "$pavoid" --arg desc "$desc" --argjson dauto "$desc_auto" \
+        --arg until "$until" --arg again "$again" '
     {id:$id, repo:$repo, base:$base, base_desc:$bd,
      description:(if $desc == "" then null else $desc end), description_auto:(if $desc == "" then false else $dauto end),
      description_at_start:(if $desc == "" then null else $desc end), pr_base:$base, profile:$prof, cpus:$cpus, mem_gb:$mem,
@@ -2932,6 +3069,7 @@ cmd_start() {
      provider:(if $prov == "" then null else $prov end), subagents:$sub, ultracode:$uc, allow_large_files:$large,
      script:(if $script == "" then null else $script end),
      artifacts:(if $arts == "" then null else ($arts | split(" ") | map(select(. != ""))) end),
+     until:(if $until == "" then null else $until end), again_max:(if $until == "" then null else ($again | tonumber) end),
      start_outcome:null, followup_queue:[],
      runs:0, followups:0, provisioned:false, created_at:$t, queued_at:$t, session_id:null, cost_usd:0}' > "$d/meta.json"
   trap - EXIT
@@ -3082,10 +3220,17 @@ run_one() {
   fi
   mset "$id" --arg k "$mode" --arg m "$mreq" --arg e "$ereq" --argjson t "$t0" --argjson l "$lim" '
     .status="running" | .stalled_since=null | .stalled_reason=null
+    # An error text left by an earlier run does not belong to this one.
+    | .error=null
+    # The check that decides whether this run is done (--until), and the most extra turns it may take.
+    | (if $m == "script" then null elif $k == "start" then .until else .pending_until end) as $until
+    | (if $k == "start" then .again_max else .pending_again end) as $amax
+    | .pending_until=null | .pending_again=null
     | .run_log = ((.run_log // []) + [{run: .runs, kind: $k, started_at: $t, timeout_secs: $l, deadline: ($t + $l),
         model_requested: (if $m == "" then null else $m end), effort_requested: (if $e == "" then null else $e end),
         model_used: null, effort_used: null, status: "running"}
-        + (if $k != "start" and .pending_description then {description: .pending_description} else {} end)])
+        + (if $k != "start" and .pending_description then {description: .pending_description} else {} end)
+        + (if $until != null then {until: $until, again_max: ($amax // 0), again: 0, until_ok: null} else {} end)])
     | .pending_description = null
     # A chain step that is a followup entry: running now, in this run.
     | (if .current_entry != null then (.current_entry as $n | .runs as $r
@@ -3139,7 +3284,7 @@ _followup_report() {   # ID REQUESTED_MODEL REQUESTED_EFFORT FRESH SCRIPT — un
 
 _followup_tx() {   # under lock: validate state and queue the followup atomically
   local id=$1 tmp=$2 model=${3:-} effort=${4:-} lim=${5:-} after=${6:-} after_any=${7:-false} cond=${8:-} step=${9:-} fresh=${10:-false} script=${11:-} pavoid=${12:-false} n
-  local desc=${13:-} dauto=${14:-false}
+  local desc=${13:-} dauto=${14:-false} until=${15:-} again=${16:-}
   # The job just finished but its runner is still on its way out (stopping the VM): don't race
   # it. Queue the followup on the job; that runner picks it up after it is done.
   local deferred=false
@@ -3150,13 +3295,14 @@ _followup_tx() {   # under lock: validate state and queue the followup atomicall
     mv "$tmp" "$JOBS/$id/followup-$n.md"
     _mset "$id" --argjson n "$n" --arg after "$after" --argjson aany "$after_any" --arg cond "$cond" --arg step "$step" \
       --arg model "$model" --arg effort "$effort" --arg lim "$lim" --argjson t "$(now)" --argjson fresh "$fresh" --arg script "$script" --argjson pa "$pavoid" \
-      --arg desc "$desc" --argjson dauto "$dauto" '
+      --arg desc "$desc" --argjson dauto "$dauto" --arg until "$until" --arg again "$again" '
       .followups=$n | .queued_at=$t
       | .followup_queue = ((.followup_queue // []) + [{n: $n, status: "pending", after: (if $after == "" then [] else ($after | split(" ")) end), after_any: $aany,
           if: (if $cond == "" then null else $cond end), step: (if $step == "" then null else $step end),
           model: (if $model == "" then null else $model end), effort: (if $effort == "" then null else $effort end),
           avoid: $pa, timeout: (if $lim == "" then null else ($lim | tonumber) end), fresh: $fresh,
           script: (if $script == "" then null else $script end),
+          until: (if $until == "" then null else $until end), again_max: (if $until == "" then null else ($again | tonumber) end),
           description: (if $desc == "" then null else $desc end), description_auto: (if $desc == "" then false else $dauto end), run: null}])'
     echo "$n" > "$JOBS/$id/.last_entry"
     # A finished job with no live runner needs one to pick the entry up.
@@ -3166,16 +3312,17 @@ _followup_tx() {   # under lock: validate state and queue the followup atomicall
     $deferred && return 11
     return 0
   fi
-  case "$(mget "$id" .status)" in done|failed|stopped|timed_out) ;; *) echo "job is $(mget "$id" .status); wait for it to finish" >&2; return 1;; esac
+  case "$(mget "$id" .status)" in done|unfinished|failed|stopped|timed_out) ;; *) echo "job is $(mget "$id" .status); wait for it to finish" >&2; return 1;; esac
   [[ "$(mget "$id" .provisioned)" == true ]] || { echo "job's sandbox was never set up; start a new job instead" >&2; return 1; }
   n=$(( $(mget "$id" .followups) + 1 ))
   mv "$tmp" "$JOBS/$id/followup-$n.md"
   _mset "$id" --argjson t "$(now)" --argjson n "$n" \
     --arg model "$model" --arg effort "$effort" --arg lim "$lim" --argjson fresh "$fresh" --arg script "$script" --argjson pa "$pavoid" \
-    --arg desc "$desc" --argjson dauto "$dauto" \
+    --arg desc "$desc" --argjson dauto "$dauto" --arg until "$until" --arg again "$again" \
     '.status="queued" | .pending="followup" | .pending_msg="followup-\($n).md" | .followups=$n | .fresh_next=$fresh
      | .pending_model=(if $model == "" then null else $model end) | .pending_effort=(if $effort == "" then null else $effort end)
      | .pending_script=(if $script == "" then null else $script end)
+     | .pending_until=(if $until == "" then null else $until end) | .pending_again=(if $until == "" then null else ($again | tonumber) end)
      | (if $desc != "" then .description=$desc | .description_auto=$dauto | .pending_description=$desc else .pending_description=null end)
      | .queued_at=$t | .error=null | .runner_pid=null
      | (if $model != "" then .model=$model | .model_source="explicit" | .policy_avoid=$pa else . end) | (if $effort != "" then .effort=$effort else . end)
@@ -3186,7 +3333,7 @@ _followup_tx() {   # under lock: validate state and queue the followup atomicall
 
 cmd_followup() {
   local id=${1:-}; shift || true; need_job "$id"; need_own "$id"
-  local src=- model="" effort="" lim="" after="" after_any=false cond="" step="" fresh=false token="" script="" r rc desc="" dauto=false
+  local src=- model="" effort="" lim="" after="" after_any=false cond="" step="" fresh=false token="" script="" r rc desc="" dauto=false until="" again=""
   while (($#)); do case $1 in --message|--message-file) src=$2; shift 2;; --client-token) token=$2; shift 2;;
     --desc) desc=$2; shift 2;; --desc-b64) desc=$(desc_b64 "$2") || exit 2; shift 2;;
     --desc-auto) dauto=true; shift;;   # no description given: derive one from the message (chain steps)
@@ -3195,6 +3342,8 @@ cmd_followup() {
     --after) after=${2//,/ }; shift 2;; --after-any) after_any=true; shift;;
     --if) cond=$2; shift 2;; --if-b64) cond=$(printf '%s' "$2" | base64 -d 2>/dev/null) || die "bad --if-b64"; shift 2;;
     --step) step=$2; shift 2;; --fresh) fresh=true; shift;;
+    --until) until=$2; shift 2;; --until-b64) until=$(printf '%s' "$2" | base64 -d 2>/dev/null) || die "bad --until-b64"; shift 2;;
+    --max-turns-again) again=$2; shift 2;;
     --script-b64) script=$(printf '%s' "$2" | base64 -d 2>/dev/null) || die "bad --script-b64"; shift 2;;
     --profile) die "followup: the sandbox keeps its size; start a new job for a different profile";;
     --provider) die "followup: a job keeps its provider; start a new job for a different one";;
@@ -3209,6 +3358,7 @@ cmd_followup() {
   POLICY_WARN=""
   [[ -z "$model" ]] || check_harness_model "$jh" "$model" "$(mget "$id" .provider)"
   local pavoid=false; [[ -z "$POLICY_WARN" ]] || pavoid=true
+  check_until followup "$until" "$again" "$script"; [[ -z "$until" ]] || again=${again:-$UNTIL_AGAIN_DEFAULT}
   if [[ -n "$token" ]]; then token_begin "$token" || return 0; fi
   local tmp="$JOBS/$id/.followup.$$"
   if [[ "$src" == - ]]; then read_limited "$tmp" $((MAX_MESSAGE_KB * 1024)); else cp -- "$src" "$tmp"; fi
@@ -3224,7 +3374,7 @@ cmd_followup() {
   elif $dauto; then
     if [[ -n "$script" ]]; then desc=$(desc_from_script "$script"); else desc=$(desc_from_file "$tmp"); fi
   fi
-  rc=0; locked _followup_tx "$id" "$tmp" "$model" "$effort" "$lim" "$after" "$after_any" "$cond" "$step" "$fresh" "$script" "$pavoid" "$desc" "$dauto" || rc=$?
+  rc=0; locked _followup_tx "$id" "$tmp" "$model" "$effort" "$lim" "$after" "$after_any" "$cond" "$step" "$fresh" "$script" "$pavoid" "$desc" "$dauto" "$until" "$again" || rc=$?
   (( rc == 0 || rc == 10 || rc == 11 )) && token_end "$id"
   if (( rc == 11 )); then
     echo "$id"
@@ -3268,7 +3418,7 @@ cmd_stop() {
 _stop_tx() {
   case "$(mget "$1" .status)" in queued|starting|running|waiting)
     _mset "$1" --argjson t "$(now)" '.status="stopped" | .finished_at=$t | .pending=null | .waiting_for=null
-      | (if .start_outcome == null and ((.run_log // []) | length) <= 1 then .start_outcome = "stopped" else . end)';; esac
+      | (if .start_outcome == null and all((.run_log // [])[]; .kind == "start") then .start_outcome = "stopped" else . end)';; esac
   _mset "$1" '.followup_queue |= map(if (.status | IN("pending","waiting","queued","running")) then .status = "cancelled" | .reason = "cancelled: job stopped" else . end) | .current_entry = null'
 }
 
@@ -3334,7 +3484,7 @@ record_history() {
         step: (. as $r | ($fq | map(select(.run == $r.run) | .step) | first) // .step),
         status, model_requested, model_used, effort_requested, effort_used,
         started_at, finished_at, timeout_secs,
-        timed_out: (.timed_out // false), wrapup: (.wrapup // false), usage, mem
+        timed_out: (.timed_out // false), wrapup: (.wrapup // false), again: (.again // null), again_max: (.again_max // null), until_ok, usage, mem
       }]) as $rlog
     | ($rlog | map(.usage | objects)) as $usages
     | (if .tokens_total != null then .tokens_total
@@ -3449,7 +3599,7 @@ cmd_result() {
     meta "$id" | jq '{id, description, description_auto: (.description_auto // false), status, repo, branch, branch_pushed, pr_url, profile, harness: (.harness // "claude"), provider, subagents, ultracode, error, effort_note,
       model: (.run_log[-1].model_used // .model_used // .model), models_used, cost_usd, cost_basis: (.cost_basis // null), tokens_total,
       runs: [(.run_log // [])[] | {run, kind, status, model: (.model_used // .model_requested), effort: (.effort_used // .effort_requested),
-             started_at, finished_at, timeout_secs, timed_out: (.timed_out // false), wrapup: (.wrapup // false), fresh: (.fresh // false), description, usage, mem, oom_note, sccache,
+             started_at, finished_at, timeout_secs, timed_out: (.timed_out // false), wrapup: (.wrapup // false), again: (.again // null), again_max: (.again_max // null), until_ok, until: (.until // null), until_exit: (.until_exit // null), fresh: (.fresh // false), description, usage, mem, oom_note, sccache,
              vibe_version: (.vibe_version // null), model_note: (.model_note // null)}]}'
     return
   fi
@@ -3462,19 +3612,21 @@ cmd_result() {
     + (if .error then "\nerror: \(.error)" else "" end)
     + ([.run_log[]? | .oom_note // empty] | if length > 0 and (.[-1] != null) then "\nmemory: " + join("; ") else "" end)
     + (if .mem_now and .mem_now.at_limit_since then "\nmemory: at \(.mem_now.used_mib / 1024 * 10 | round / 10) of \(.mem_now.total_mib / 1024 * 10 | round / 10) GiB (>= 90 %) since \(.mem_now.at_limit_since | strflocaltime("%H:%M"))" else "" end)
-    + (if .status == "timed_out" then "\nThe last run hit its time limit. Commits may have been pushed (pushed=\(.branch_pushed // false)); continue with: ap followup \(.id) [--timeout SECS]" else "" end)'
+    + (if .status == "timed_out" then "\nThe last run hit its time limit. Commits may have been pushed (pushed=\(.branch_pushed // false)); continue with: ap followup \(.id) [--timeout SECS]" else "" end)
+    + (if .status == "unfinished" then "\nThe model ended its turn, but the --until check still fails (pushed=\(.branch_pushed // false)); continue with: ap followup \(.id) --until CMD [--max-turns-again N]" else "" end)'
   meta "$id" | jq -r "$FMT_N"'
     (.status) as $js
     | if (.run_log // []) | length == 0 then empty else
       "runs:",
       (.run_log[] | . as $r
-        | ((if .status == "running" and ($js | IN("done","failed","stopped","timed_out")) then $js else .status end)) as $st
-        | "  run \(.run) \(.kind)\(if .fresh then " (fresh session)" else "" end): \($st)\(if .wrapup then " (+wrap-up)" else "" end) | \((.model_used // .model_requested // "default") | sub("^claude-"; ""))\(if (.effort_used // .effort_requested) then "/" + (.effort_used // .effort_requested) else "" end)"
+        | ((if .status == "running" and ($js | IN("done","unfinished","failed","stopped","timed_out")) then $js else .status end)) as $st
+        | "  run \(.run) \(.kind)\(if .fresh then " (fresh session)" else "" end): \($st)\(if (.again // 0) > 0 then " (+\(.again) extra turn\(if .again == 1 then "" else "s" end))" else "" end)\(if .wrapup then " (+wrap-up)" else "" end) | \((.model_used // .model_requested // "default") | sub("^claude-"; ""))\(if (.effort_used // .effort_requested) then "/" + (.effort_used // .effort_requested) else "" end)"
           + (if .usage then " | in \(.usage.input | k) out \(.usage.output | k) cache-w \(.usage.cache_write | k) cache-r \(.usage.cache_read | k) | turns \(.usage.turns)"
                + (if .usage.duration_s then " | \(.usage.duration_s / 60 | floor)m" else "" end)
                + (if .usage.cost_usd then " | \(if .usage.cost_basis == "estimate" then "≈" else "" end)$\(.usage.cost_usd * 100 | round / 100)" else "" end)
                + (if (.usage.source | test("stream")) then " (partial, from stream)" else "" end)
              else "" end)
+          + (if .until then " | check \(if .until_ok == true then "passed" elif .until_ok == false then "failed (exit \(.until_exit))" else "not run" end), extra turns \(.again) of \(.again_max)" else "" end)
           + (if .vibe_version then " | vibe \(.vibe_version)" else "" end)
           + (if .model_note then " | note: \(.model_note)" else "" end)
           + (if .mem then " | RAM peak \(.mem.peak_used_mib / 1024 * 10 | round / 10) of \(.mem.total_mib / 1024 * 10 | round / 10) GiB"
@@ -3530,6 +3682,7 @@ LOG_FILTER='fromjson? | objects |
   elif .type=="effect" then "[tool] " + (.title // "tool") + " " + (((.detail.display.message // .detail.display.summary // .detail.input.command // "") | tostring | gsub("\n";" ") | .[0:160]))
       + (if (.state.status // "completed") != "completed" then " (\(.state.status))" elif .state.display.success == false then " (failed)" else "" end)
   elif .type=="notice" and (.level // "info") != "info" then "[warn] " + ((.message // "") | tostring)
+  elif .type=="agent-pool.until" then "[check] " + (if .exit_code == 0 then "passed" else "failed (exit \(.exit_code))" end) + (if (.again // 0) > 0 then " after \(.again) extra turn(s)" else "" end)
   elif .type=="agent-pool.vibe-end" then "[end] vibe exit=" + ((.rc // 0) | tostring)
       + (if (.export // null) != null then " outcome=" + ((.export.outcome // "?") | tostring)
            + (if (.export.usage // null) != null then " tokens in=" + ((.export.usage.input_tokens // 0) | tostring) + " cached=" + ((.export.usage.cached_input_tokens // 0) | tostring) + " out=" + ((.export.usage.output_tokens // 0) | tostring) + " (this run)" else "" end)
@@ -3565,7 +3718,7 @@ cmd_wait() {
     case "$(mget "$id" .status)" in
       done) cmd_result "$id"; return 0;;
       skipped) cmd_result "$id"; return 0;;
-      failed|stopped|timed_out|cancelled) cmd_result "$id"; return 1;;
+      unfinished|failed|stopped|timed_out|cancelled) cmd_result "$id"; return 1;;
     esac
     if (( $(now) - start >= limit )); then
       echo "still $(mget "$id" .status) after ${limit}s"; return 124
@@ -3650,7 +3803,7 @@ cmd_gc() {
   [[ -d "$TOKENS" ]] && find "$TOKENS" -mindepth 1 -maxdepth 1 -mtime +"$JOB_TTL_DAYS" -exec rm -rf {} + 2>/dev/null
   for m in "$JOBS"/*/meta.json; do
     id=$(basename "$(dirname "$m")")
-    if jq -e --argjson c "$cutoff" '(.status | IN("done","failed","stopped","timed_out","cancelled","skipped")) and (.finished_at // 0) < $c' "$m" >/dev/null; then
+    if jq -e --argjson c "$cutoff" '(.status | IN("done","unfinished","failed","stopped","timed_out","cancelled","skipped")) and (.finished_at // 0) < $c' "$m" >/dev/null; then
       cmd_delete "$id"
     fi
   done
@@ -3734,6 +3887,8 @@ chain_parse() {
       path = ""; for (i = 1; i <= depth; i++) path = path stkey[i] "."; path = path key
       if (val == "" || val ~ /^#/) { depth++; stind[depth] = ind; stkey[depth] = key; next }
       if (val ~ /^\|[-+]?[ \t]*(#.*)?$/) { inblock = 1; bpath = path; nb = 0; bkind = ind; bind = -1; next }
+      # A quoted value may have a comment behind its closing quote.
+      if ((match(val, /^"([^"\\]|\\.)*"/) || match(val, /^\047([^\047]|\047\047)*\047/)) && substr(val, RLENGTH + 1) ~ /^[ \t]+#/) val = substr(val, 1, RLENGTH)
       if (val ~ /^".*"$/) val = unq(substr(val, 2, length(val) - 2))
       else if (val ~ /^\047.*\047$/) { val = substr(val, 2, length(val) - 2); gsub(/\047\047/, "\047", val) }
       else sub(/[ \t]+#.*$/, "", val)
@@ -3839,6 +3994,10 @@ chain_lint() {
     a=$(jq -r '.timeout // empty' <<<"$v")
     [[ -z "$a" ]] || { [[ "$a" =~ ^[0-9]+$ ]] && (( a >= JOB_MIN_TIMEOUT_SECS && a <= JOB_MAX_TIMEOUT_SECS )); } \
       || { echo "error: step $name: timeout must be $JOB_MIN_TIMEOUT_SECS..$JOB_MAX_TIMEOUT_SECS seconds"; rc=1; }
+    e=$(until_why "$(jq -r '.until // empty' <<<"$v")" "$(jq -r 'if .again == null then empty else (.again | tostring) end' <<<"$v")" "$(jq -r '.run // empty' <<<"$v")")
+    [[ ! "$(jq -r '.until // empty' <<<"$v")" =~ ^(null|~|[\>|][-+0-9]*)$ ]] || e="until: one shell command (on the same line, or a block with |)"
+    e=${e//--max-turns-again/again}; e=${e//--until CMD/until}; e=${e//--until/until}
+    [[ -z "$e" ]] || { echo "error: step $name: $e"; rc=1; }
     # The step's whole text: inline brief/message and the files it names.
     txt=$(jq -r '[.brief, .message] | map(select(. != null)) | join("\n")' <<<"$v")
     for f in $(jq -r "$JQ_AFTER"'(listof("brief_files") + [.brief_file, .message_file]) | map(select(. != null))[]' <<<"$v"); do
@@ -3907,7 +4066,7 @@ chain_plan_line() {   # SPEC STEP: what chain start would create for this step
     read -r c m <<<"$(profile_spec "$prof" 2>/dev/null)"; prof="$prof $c cpu / $m GB"
   fi
   [[ "$mdl" != script:* ]] || tag=""
-  echo "$2 | $kind | $prof | $mdl${eff:+/$eff}$tag | limit $(hm "$lim") | ${after:+after $after}${cond:+ if $cond}"
+  echo "$2 | $kind | $prof | $mdl${eff:+/$eff}$tag | limit $(hm "$lim") | ${after:+after $after}${cond:+ if $cond}$(jq -r --argjson d "$UNTIL_AGAIN_DEFAULT" 'select(.until != null) | " | until: \(.until | gsub("\n"; " ") | .[0:80]) (at most \(if .again == null then $d else .again end) extra turns)"' <<<"$v")"
 }
 
 # repeat: [{steps: [A, B], max: N, while: COND}] -> rounds A_2, B_2, ... A_{N+1}, B_{N+1}.
@@ -3978,7 +4137,8 @@ chain_start() {
         | (if ($k | test("^[a-z0-9_-]{1,40}$") | not) then "step name \($k): use a-z 0-9 _ -" else empty end),
           (if ($v | type) != "object" then "step \($k): expected keys under it" else
             (($v | keys[]) as $key | if ($key | IN("profile","model","effort","timeout","priority","brief","brief_file","message","message_file",
-               "setup_file","after","after_any","if","base_job","followup_of","pr","task","fresh","brief_files","provider","harness","subagents","ultracode","allow_large_files","run","round_of","rename","artifacts","description") | not) then "step \($k): unknown key \($key)" else empty end),
+               "setup_file","after","after_any","if","base_job","followup_of","pr","task","fresh","brief_files","provider","harness","subagents","ultracode","allow_large_files","run","round_of","rename","artifacts","description","until","again") | not) then "step \($k): unknown key \($key)" else empty end),
+            (if $v.until != null and (($v.until | type) != "string" or ($v.until | test("\\S") | not)) then "step \($k): until: one shell command" else empty end),
             (if $v.description != null and ($v.description | type) != "string" then "step \($k): description: one line of text" else empty end),
             (if $v.followup_of then
                (if ([$v.message, $v.message_file, $v.run] | map(select(. != null)) | length) != 1 then "step \($k): a followup needs exactly one of message, message_file, run" else empty end),
@@ -4070,6 +4230,8 @@ chain_start() {
       if [[ -n "$a" ]]; then fargs+=(--desc-b64 "$(printf '%s' "$a" | base64 -w0)"); else fargs+=(--desc-auto); fi
       [[ -n "$cond" ]] && fargs+=(--if-b64 "$(printf '%s' "$cond" | base64 -w0)")
       for k in model effort timeout; do a=$(jq -r --arg k "$k" '.[$k] // empty' <<<"$v"); [[ -n "$a" ]] && fargs+=("--$k" "$a"); done
+      a=$(jq -r '.until // empty' <<<"$v")
+      [[ -z "$a" ]] || fargs+=(--until-b64 "$(printf '%s' "$a" | base64 -w0)" --max-turns-again "$(jq -r --argjson d "$UNTIL_AGAIN_DEFAULT" 'if .again == null then $d else .again end' <<<"$v")")
       "$ROOT/bin/agentctl" "${fargs[@]}" >/dev/null 2>"$sd/err" || { chain_rollback; die "chain start: step $name: $(tail -1 "$sd/err")"; }
       ref[$name]="$jid#f$(cat "$JOBS/$jid/.last_entry")"
     else
@@ -4112,6 +4274,8 @@ chain_start() {
       [[ -n "$jrun" ]] && sargs+=(--script-b64 "$(printf '%s' "$jrun" | base64 -w0)")
       a=$(jq -r "$JQ_AFTER"'listof("artifacts") | join(" ")' <<<"$v"); [[ -n "$a" ]] && sargs+=(--artifacts "$a")
       [[ "$(jq -r '.pr // false' <<<"$v")" == true ]] && sargs+=(--pr)
+      a=$(jq -r '.until // empty' <<<"$v")
+      [[ -z "$a" ]] || sargs+=(--until-b64 "$(printf '%s' "$a" | base64 -w0)" --max-turns-again "$(jq -r --argjson d "$UNTIL_AGAIN_DEFAULT" 'if .again == null then $d else .again end' <<<"$v")")
       a=$(jq -r '.description // empty | tostring | select(test("\\S"))' <<<"$v")
       if [[ -n "$a" ]]; then sargs+=(--desc-b64 "$(printf '%s' "$a" | base64 -w0)")
       elif [[ -n "$dfall" ]]; then sargs+=(--desc-b64 "$(printf '%s' "$dfall" | base64 -w0)" --desc-auto); fi
@@ -4157,7 +4321,8 @@ chain_status() {
     (["STEP","JOB","STATE","MODEL","RAM","OUT","CACHE-R","FINDINGS"] | @tsv),
     (.steps[] | [.step, .ref, .state, ((if (.harness // "claude") != "claude" and ((.model // "-") != "script") then "\(.harness):" else "" end) + ((.model // "-") | sub("^claude-"; ""))), ram, (.usage.output | k), (.usage.cache_read | k),
             ((.findings // "-") | sub("^FINDINGS:\\s*"; ""))] | @tsv)' <<<"$out" | table
-  jq -r '.steps[] | select(.reason != null and (.state | IN("cancelled","skipped","failed"))) | "\(.step): \(.reason)"' <<<"$out"
+  jq -r '.steps[] | select(.again_max != null) | "\(.step): extra turns \(.again) of \(.again_max), check \(if .until_ok == true then "passed" elif .until_ok == false then "failed" else "not run yet" end)"' <<<"$out"
+  jq -r '.steps[] | select(.reason != null and (.state | IN("cancelled","skipped","failed","unfinished"))) | "\(.step): \(.reason)"' <<<"$out"
 }
 
 # A chain with the live state of every step. Read-only: no reaping, no locks.
@@ -4189,19 +4354,21 @@ chain_status_json() {
       | . + [{step: $n, ref: $r, job: ($r | split("#")[0]), state: $st, run: $run,
               harness: ($j.harness // "claude"),
               model: ($rl.model_used // $rl.model_requested), usage: $rl.usage, mem: ($rl.mem // null),
+              again: ($rl.again // null), again_max: ($rl.again_max // null), until_ok: $rl.until_ok,
               mem_now: (if $st == "running" then ($j.mem_now // null) else null end),
               findings: (if $fl == "" then null else $fl end), line: $line,
               description: (if ($r | contains("#")) then ([$j.followup_queue[]? | select("\($j.id)#f\(.n)" == $r) | .description] | first) // $j.description
                             else $j.description_at_start // $j.description end),
               reason: (if ($r | contains("#")) then ([$j.followup_queue[]? | select("\($j.id)#f\(.n)" == $r) | .reason] | first)
-                       else $j.error end)}]' <<<"$rows")
+                       # .error is that of the last run: this step has its own once another has run since
+                       else ($rl.error // (if any(($j.run_log // [])[]; .kind != "start") then null else $j.error end)) end)}]' <<<"$rows")
   done < <(jq -r '.steps[] | "\(.name)\t\(.ref)"' "$c")
   jq --argjson rows "$rows" '. + {steps: $rows}' "$c"
 }
 
 # Block until every step is final (or the timeout), printing each step's state changes.
 # Exit 0 = all done or skipped, 1 = a step failed, timed out, was stopped or cancelled, 124 = still going.
-CHAIN_FINAL="done skipped failed timed_out stopped cancelled deleted"
+CHAIN_FINAL="done skipped unfinished failed timed_out stopped cancelled deleted"
 chain_wait() {
   local cid=${1:-} limit=3600 start cur prev="" bad; need_chain "$cid"; shift || true
   while (($#)); do case $1 in --timeout) limit=$2; shift 2;; *) die "chain wait: unknown option $1";; esac; done
@@ -4242,7 +4409,7 @@ chain_report_json() {
     ($m[0]) as $m
     | def parts($r): ($r | split("#")) as $p | {id: $p[0], n: (if ($p | length) > 1 then ($p[1] | ltrimstr("f") | tonumber) else null end)};
       def entry($r): parts($r) as $x | (($m[$x.id].followup_queue // []) | map(select(.n == $x.n)) | first);
-      def runno($r): parts($r) as $x | if $x.n then (entry($r).run // null) else 1 end;
+      def runno($r): parts($r) as $x | if $x.n then (entry($r).run // null) else ([($m[$x.id].run_log // [])[] | select(.kind == "start") | .run] | last) // 1 end;
       def runof($r; $n): parts($r) as $x | (($m[$x.id].run_log // []) | map(select(.run == $n)) | first);
       def finished($r): runof($r; runno($r)).finished_at // null;
     . as $c
@@ -4279,7 +4446,7 @@ chain_report() {
                  (if .mem.cpu_avg_pct != null then "\(.mem.cpu_avg_pct)%" else "-" end),
                  (.usage.output | k), (.usage.cache_read | k), ((.findings // "-") | sub("^FINDINGS:\\s*"; ""))] | @tsv)' <<<"$out" | table
   jq -r "$FMT_N"'
-    (.steps[] | select(.reason != null and (.state | IN("cancelled","skipped","failed"))) | "\(.step): \(.reason)"),
+    (.steps[] | select(.reason != null and (.state | IN("cancelled","skipped","failed","unfinished"))) | "\(.step): \(.reason)"),
     (.total | "total: " + (if .first_start then "\(.first_start | strflocaltime("%H:%M")) to \(if .last_end then (.last_end | strflocaltime("%H:%M")) else "now" end)" else "not started" end)
       + " | waited \(.wait_s / 60 | round) min, ran \(.run_s / 60 | round) min (summed over steps)"
       + " | out \(.output | k) cache-r \(.cache_read | k)" + (if .cost_usd > 0 then " | $\(.cost_usd * 100 | round / 100)" else "" end))' <<<"$out"
@@ -4305,19 +4472,38 @@ chain_branches() {
 # Continue job $1 after a run that didn't finish: a fresh followup in its sandbox (same script
 # for a script step) with the original task, or, if it never got a sandbox, from the start.
 # $2: step name (for chains). Prints the new reference.
-resume_job() {
-  local id=$1 step=${2:-} d="$JOBS/$1" ref st err msg script task n
+resume_job() {   # ID STEP [REF]: REF is the step's reference; without one, the job's last run is resumed
+  local id=$1 step=${2:-} ref=${3:-} d="$JOBS/$1" st err msg script task n
   st=$(mget "$id" .status); err=$(mget "$id" .error)
   if [[ "$(mget "$id" .provisioned)" != true ]]; then
     mset "$id" --argjson t "$(now)" '.status="queued" | .pending="start" | .pending_msg="input/brief.md" | .error=null | .finished_at=null
       | .start_outcome=null | .queued_at=$t | .interrupted=false'
     spawn_runner "$id"; echo "$id"; return 0
   fi
-  # The step's own task: the last run's message or brief, and its script if it was one.
-  n=$(jq -r '(.run_log // []) | last | .run // empty' "$d/meta.json")
-  script=$(jq -r --argjson n "${n:-0}" 'if (.run_log // []) | length <= 1 then .script // empty
-    else ([(.followup_queue // [])[] | select(.run == $n) | .script] | first // empty) end' "$d/meta.json")
-  task=$(jq -r --argjson n "${n:-0}" '[(.followup_queue // [])[] | select(.run == $n) | .n] | first // empty' "$d/meta.json")
+  # The step's own task (its message or the brief), script and --until check. Not simply the last run's:
+  # later steps may have run in the same sandbox since.
+  local own until amax
+  if [[ "$ref" == *"#f"* ]]; then task=${ref##*#f}
+  elif [[ -n "$ref" ]]; then task=""
+  else
+    n=$(jq -r '(.run_log // []) | last | .run // empty' "$d/meta.json")
+    task=$(jq -r --argjson n "${n:-0}" '[(.followup_queue // [])[] | select(.run == $n) | .n] | first // empty' "$d/meta.json")
+  fi
+  if [[ -n "$task" ]]; then own=$(jq -c --argjson n "$task" '[(.followup_queue // [])[] | select(.n == $n)] | first // {}' "$d/meta.json")
+  else
+    # The job's first run, or (no REF) a followup that was sent directly: that has its check on the run.
+    own=$(jq -c --arg r "$ref" 'if $r != "" or ((.run_log // []) | length) <= 1 then . else {until: .run_log[-1].until, again_max: .run_log[-1].again_max} end' "$d/meta.json")
+  fi
+  script=$(jq -r '.script // empty' <<<"$own"); until=$(jq -r '.until // empty' <<<"$own"); amax=$(jq -r '.again_max // 0' <<<"$own")
+  if [[ -n "$ref" ]]; then
+    st=$(ref_state "$ref")
+    # .error is the last run's: only this step's if nothing has run since.
+    n=$(ref_run "$ref")
+    if [[ "$n" != "$(mget "$id" .runs)" ]]; then
+      err=$(jq -r --argjson n "${n:-0}" '[(.run_log // [])[] | select(.run == $n) | .error // empty | strings] | first // empty' "$d/meta.json")
+      [[ -n "$err" ]] || err=$(jq -r '.reason // empty | strings' <<<"$own")
+    fi
+  fi
   msg="$d/.resume.$$"
   if [[ -n "$task" && -f "$d/followup-$task.md.orig" ]]; then task="$d/followup-$task.md.orig"
   elif [[ -n "$task" && -f "$d/followup-$task.md" ]]; then task="$d/followup-$task.md"
@@ -4327,6 +4513,7 @@ resume_job() {
   local args=(followup "$id" --fresh --message-file "$msg" --after "$id" --after-any)
   [[ -n "$step" ]] && args+=(--step "$step")
   [[ -n "$script" ]] && args+=(--script-b64 "$(printf '%s' "$script" | base64 -w0)")
+  [[ -n "$until" ]] && args+=(--until-b64 "$(printf '%s' "$until" | base64 -w0)" --max-turns-again "$amax")
   "$ROOT/bin/agentctl" "${args[@]}" >/dev/null 2>"$d/.resume.err" || { rm -f "$msg"; cat "$d/.resume.err" >&2; return 1; }
   rm -f "$msg"; n=$(cat "$d/.last_entry")
   # .resumed: it runs before older entries of this job, which may depend on it (wait_and_release).
@@ -4365,9 +4552,9 @@ chain_resume() {
     id=${ref%%#*}
     [[ -f "$JOBS/$id/meta.json" ]] || { echo "$name: its job was deleted; can't resume it"; continue; }
     case "$st" in
-      failed|timed_out|stopped)
+      failed|timed_out|stopped|unfinished)
         if $only_int && [[ "$(jq -r --arg r "$ref" 'if ($r | contains("#")) then (.error // "") else (.error // "") end' "$JOBS/$id/meta.json")" != *"runner process died"* ]]; then continue; fi
-        new=$(resume_job "$id" "$name") || { echo "$name: could not resume"; continue; }
+        new=$(resume_job "$id" "$name" "$ref") || { echo "$name: could not resume"; continue; }
         [[ "$new" != "$ref" ]] && chain_reref "$cid" "$ref" "$new"
         echo "$name: resumed ($new)"; resumed=$((resumed + 1));;
       cancelled)
@@ -4970,7 +5157,7 @@ cmd_snapshot() {
            effort_note: (if .effort_note then (.effort_note | .[0:200]) else null end),
            runs, tokens_total, cost_usd, cost_basis: (.cost_basis // null), mem_now,
            run_log: [(.run_log // [])[] | {run, kind, status, model_requested, model_used, effort_requested, effort_used,
-                     started_at, finished_at, deadline, timeout_secs, timed_out: (.timed_out // false), wrapup: (.wrapup // false), description, usage, mem}],
+                     started_at, finished_at, deadline, timeout_secs, timed_out: (.timed_out // false), wrapup: (.wrapup // false), again: (.again // null), again_max: (.again_max // null), until_ok, description, usage, mem}],
            followups: [(.followup_queue // [])[] | {n, status, step, after, condition: .if, model, effort, run, description,
                        reason: (if .reason then (.reason | .[0:300]) else null end)}],
            run_started_at: (if .status == "running" or .status == "starting" then (cur_run.started_at // .started_at) else null end),
@@ -5028,7 +5215,8 @@ cmd_snapshot() {
       done: ([$arr[] | select(.status == "done")] | length),
       failed: ([$arr[] | select(.status == "failed")] | length),
       timed_out: ([$arr[] | select(.status == "timed_out")] | length),
-      other: ([$arr[] | select(.status | IN("done","failed","timed_out") | not)] | length),
+      unfinished: ([$arr[] | select(.status == "unfinished")] | length),
+      other: ([$arr[] | select(.status | IN("done","failed","timed_out","unfinished") | not)] | length),
       runs: ([$arr[] | (.runs // 0)] | add // 0),
       run_s: ([$arr[] | rdur] | add // 0),
       input_tokens: ([$arr[] | (.tokens_total.input // 0)] | add // 0),
@@ -5041,7 +5229,7 @@ cmd_snapshot() {
     ($live[0] | map({key: .id, value: true}) | from_entries) as $live_ids
     | ($hist[0] | reduce .[] as $x ({}; .[$x.id] = $x) | [.[]]) as $dedup
     | ($dedup | map(select($live_ids[.id] | not)) | sort_by(-(ts))) as $archived
-    | ($live[0] | map(select(.status | IN("done","failed","timed_out","stopped","cancelled","skipped")) | select(((.run_log // []) | length) > 0))) as $live_fin
+    | ($live[0] | map(select(.status | IN("done","unfinished","failed","timed_out","stopped","cancelled","skipped")) | select(((.run_log // []) | length) > 0))) as $live_fin
     | ($archived + $live_fin) as $all_fin
     | ($all_fin | group_by(.repo // "-") | map({
         repo: (.[0].repo // "-"),
@@ -5049,6 +5237,7 @@ cmd_snapshot() {
         done: ([.[] | select(.status == "done")] | length),
         failed: ([.[] | select(.status == "failed")] | length),
         timed_out: ([.[] | select(.status == "timed_out")] | length),
+        unfinished: ([.[] | select(.status == "unfinished")] | length),
         run_s: ([.[] | rdur] | add // 0),
         output_tokens: ([.[] | (.tokens_total.output // 0)] | add // 0),
         cost_usd: (([.[] | (.cost_usd // 0)] | add // 0) * 10000 | round / 10000)
@@ -5059,7 +5248,7 @@ cmd_snapshot() {
            model: .[0].m,
            jobs: length,
            done: ([.[] | select(.j.status == "done")] | length),
-           failed: ([.[] | select(.j.status == "failed" or .j.status == "timed_out")] | length),
+           failed: ([.[] | select(.j.status == "failed" or .j.status == "timed_out" or .j.status == "unfinished")] | length),
            avg_run_s: (if length > 0 then (([.[] | (.j | rdur)] | add // 0) / length | round) else 0 end),
            output_tokens: ([.[] | (.j.tokens_total.output // 0)] | add // 0),
            cost_usd: (([.[] | (.j.cost_usd // 0)] | add // 0) * 10000 | round / 10000)
@@ -5096,7 +5285,7 @@ cmd_snapshot() {
       [group_by(keyfn)[] | select(length >= 2) | {key: (.[0] | keyfn), value: {p75: ([.[].d] | p75), n: length}}] | from_entries;
     ($live[0] | map({key: .id, value: true}) | from_entries) as $live_ids
     | ($hist[0] | reduce .[] as $x ({}; .[$x.id] = $x) | [.[]] | map(select($live_ids[.id] | not))) as $arch
-    | ($live[0] | map(select(.status | IN("done","failed","timed_out","stopped","cancelled","skipped")))) as $lfin
+    | ($live[0] | map(select(.status | IN("done","unfinished","failed","timed_out","stopped","cancelled","skipped")))) as $lfin
     | [($arch + $lfin)[] | select(.status == "done") | rdur as $d | select($d > 0)
        | {repo: (.repo // ""), prof: (.profile // ""), step: (.step // ""), d: $d}] as $rows
     | {
@@ -6791,12 +6980,12 @@ notify_chains() {
     jq -e '.notified != true' "$cf" >/dev/null 2>&1 || continue
     out=$(chain_report_json "$cid" 2>/dev/null) || continue
     jq -e 'type == "object" and (.steps | type) == "array"' <<<"$out" >/dev/null 2>&1 || continue
-    jq -e '[.steps[].state] | all(IN("done","skipped","failed","timed_out","stopped","cancelled","deleted"))' <<<"$out" >/dev/null 2>&1 || continue
+    jq -e '[.steps[].state] | all(IN("done","skipped","unfinished","failed","timed_out","stopped","cancelled","deleted"))' <<<"$out" >/dev/null 2>&1 || continue
     jq -e --argjson since "$(( $(now) - 1800 ))" '(.total.last_end // 0) > $since' <<<"$out" >/dev/null 2>&1 || continue
     # A step that failed in one round is fine if a later round of it ended done (as in chain wait).
     title=$(jq -r --slurpfile c "$cf" 2>/dev/null '($c[0].steps | map({key: .name, value: (.round_of // .name)}) | from_entries) as $base
       | .steps as $s
-      | [$s | to_entries[] | .key as $i | .value | select(.state | IN("failed","timed_out","stopped","cancelled"))
+      | [$s | to_entries[] | .key as $i | .value | select(.state | IN("unfinished","failed","timed_out","stopped","cancelled"))
           | select(. as $x | [$s[$i + 1:][] | select(($base[.step] // .step) == ($base[$x.step] // $x.step) and .state == "done")] | length == 0)] as $bad
       | "chain \(.name // .id): " + (if ($bad | length) == 0 then "done" else "needs a look" end)' <<<"$out") || continue
     msg=$(jq -r '([.steps[] | "\(.step): \(.state)" + (if .findings then " (\(.findings | sub("^FINDINGS:\\s*"; "")))" else "" end)] | join("\n"))
