@@ -8,8 +8,8 @@ edit, set/rotate/test a key, refresh a catalog, approve a host, remove key/endpo
 second, separate write route (see
 [Endpoint requests](#endpoint-requests-from-the-dashboard-opt-in-apdash_secrets)). It shows:
 - everything running, queued (with the reason and an estimated start) and waiting in
-  chains
-- chain steps with their findings
+  flows
+- flow steps with their findings
 - the pool budget and the server's headroom
 - what the sandbox VMs cost the server right now
 - per-run models and tokens
@@ -28,7 +28,7 @@ second, separate write route (see
 - **The collector** (`bin/agentpool-dash-collect`, user unit `agent-pool-dash.service`) runs as
   `agentpool`, because only that user can read the pool's state and talk to its sbx daemon.
   - It writes `/var/lib/agent-pool-dash/snapshot.json`, group `apdash`, mode 0640.
-  - It keeps a cache of finished chains in `/var/lib/agent-pool-dash/.chain-cache` (mode 0700,
+  - It keeps a cache of finished flows in `/var/lib/agent-pool-dash/.chain-cache` (mode 0700,
     see "Snapshot speed" below). That is the collector's own data, not pool state, and nginx can't
     serve it: the web container only reaches the two files it aliases (`snapshot.json`,
     `policy-result.json`).
@@ -330,27 +330,27 @@ export-config` prints what a revert to config-only endpoints would orphan). With
 the path unit.
 
 ## Snapshot speed
-`agentctl snapshot` is read-only and builds every chain's status from its jobs' files, which costs
-a few jq calls per step. With dozens of chains that took 10-15 s per snapshot, so the page lagged
-behind. Two things keep it short (about 1 s for 40 chains, most of it the 1 s CPU sample of
+`agentctl snapshot` is read-only and builds every flow's status from its jobs' files, which costs
+a few jq calls per step. With dozens of flows that took 10-15 s per snapshot, so the page lagged
+behind. Two things keep it short (about 1 s for 40 flows, most of it the 1 s CPU sample of
 `agentpool-vmstat`, which now runs in the background together with `sbx ls`):
-- **Chain cache:** the collector sets `AGENTPOOL_SNAPSHOT_CACHE=/var/lib/agent-pool-dash/.chain-cache`.
-  A chain whose steps are all final (done, skipped, unfinished, failed, timed out, stopped, cancelled, deleted)
+- **Flow cache:** the collector sets `AGENTPOOL_SNAPSHOT_CACHE=/var/lib/agent-pool-dash/.chain-cache`.
+  A flow whose steps are all final (done, skipped, unfinished, failed, timed out, stopped, cancelled, deleted)
   is stored there with a key made of the inode, size and mtime of every file its line is built
-  from: the chain file, its jobs' `meta.json` and `result.N.md`, the root config and `agentctl`
-  itself. Any change (a resume, `chain set`, a deleted job, a new result, a config change) misses the
-  cache and the chain is computed again. Running chains are never cached. The chain lines hold
+  from: the flow file, its jobs' `meta.json` and `result.N.md`, the root config and `agentctl`
+  itself. Any change (a resume, `flow set`, a deleted job, a new result, a config change) misses the
+  cache and the flow is computed again. Running flows are never cached. The flow lines hold
   nothing time-relative, so a cached line is exactly what a fresh run would print. Entries of
-  deleted chains are removed.
+  deleted flows are removed.
 - Without the variable (tests, manual runs) nothing is cached. A cache directory inside the pool's
   state dir is refused, so `agentctl snapshot` still never writes there. To turn the cache off, set
   `AGENTPOOL_SNAPSHOT_CACHE=` (empty) for the collector; deleting the directory is always safe.
 
 ## Persistent job stats & history
-When an agent deletes finished jobs (`ap delete ID`, `ap chain delete ID`) or `agentctl gc` reaps
+When an agent deletes finished jobs (`ap delete ID`, `ap flow delete ID`) or `agentctl gc` reaps
 expired jobs, `agentctl` archives lightweight sanitized stats into `$STATE_DIR/history.jsonl` before
 deleting `$STATE_DIR/jobs/<id>`:
-- **Kept fields:** job id, owner, label, repo, branch, `pr_url`, chain id/name/step, profile/size,
+- **Kept fields:** job id, owner, label, repo, branch, `pr_url`, flow id/name/step, profile/size,
   model/provider/effort, status, short error, timestamps (`created_at`, `started_at`,
   `finished_at`, `deleted_at`), per-run duration/usage/memory summaries, total tokens, `$cost_usd`,
   and the single `FINDINGS:` line.
@@ -410,26 +410,26 @@ deleting `$STATE_DIR/jobs/<id>`:
   RAM it has touched until it stops; finished jobs' VMs are stopped. A VM is matched to its job by
   start time ("matched by heuristic"), because sbx doesn't expose a direct link. "Not matched"
   with no running job means an orphan VM, which also shows up as a warning.
-- **Chains and jobs:** everything running, queued or waiting.
-  - **Chains**, step by step: each step's sandbox, peak RAM (or current use while it runs, and OOM kills), requested model and effort, run limit, state (with the extra turns and the check's result for a repeat-until-done step),
+- **Flows and jobs:** everything running, queued or waiting.
+  - **Flows**, step by step: each step's sandbox, peak RAM (or current use while it runs, and OOM kills), requested model and effort, run limit, state (with the extra turns and the check's result for a repeat-until-done step),
     times, output tokens and findings, and why steps were skipped or cancelled.
-  - The number in the Sandbox column counts the chain's sandboxes. A filled number is the step
+  - The number in the Sandbox column counts the flow's sandboxes. A filled number is the step
     that creates the sandbox; a dashed one is a later step that continues in it (`followup_of`).
   - Before a step has run, the model shown is the one requested; afterwards, the one it used.
   - **When:** when the step's run started and ended and how long it ran, plus how long it was
     queued for resources first (shown from 1 minute). A queued step shows since when it waits.
-  - Under each chain's name: when it started (and ended), its total time, and how much of it
+  - Under each flow's name: when it started (and ended), its total time, and how much of it
     some step was running and how much a step was ready but **queued for resources** (pool budget,
-    server RAM or load). The rest is waiting between steps. A long queue time explains a slow chain.
+    server RAM or load). The rest is waiting between steps. A long queue time explains a slow flow.
     A step is "ready" once everything it waits for has finished; these times are worked out in the
     page from the jobs' run logs.
   - A waiting step shows in **When** what it waits for and its condition ("after review_code,
     only if findings(review_code) > 0"), with step names instead of job ids.
-  - **Individual jobs** (started on their own, not in a chain) that are still active are listed
-    below the chains in one block that looks like a chain, marked with a dotted line: each row is
+  - **Individual jobs** (started on their own, not in a flow) that are still active are listed
+    below the flows in one block that looks like a flow, marked with a dotted line: each row is
     its own job in its own sandbox. Followups waiting on such a job get a row of their own.
-  - Chains with steps still running, queued or waiting are listed in full. Once no step can run
-    any more, a chain moves to **Finished chains** (latest 20, most recent first) as one line with
+  - Flows with steps still running, queued or waiting are listed in full. Once no step can run
+    any more, a flow moves to **Finished flows** (latest 20, most recent first) as one line with
     its result, when it finished, its step counts and output tokens; click it for the steps.
     The result is `done` unless a step failed, timed out, stayed unfinished, was stopped or cancelled. A skipped
     step (its condition was false) counts as fine.
@@ -478,7 +478,7 @@ is kept in that browser.
 ## Local preview
 To work on the page without the server, run this in the repo (needs only Node):
 ```bash
-node deploy/dashboard/preview/serve.js            # http://127.0.0.1:8091 (Models: /models.html), made-up jobs and chains
+node deploy/dashboard/preview/serve.js            # http://127.0.0.1:8091 (Models: /models.html), made-up jobs and flows
 node deploy/dashboard/preview/serve.js --freeze   # data stops updating: the banner shows after 60 s
 node deploy/dashboard/preview/serve.js --empty    # an idle pool
 node deploy/dashboard/preview/serve.js --snap-lag 0   # the snapshot shows policy changes at once (default: 20 s behind)

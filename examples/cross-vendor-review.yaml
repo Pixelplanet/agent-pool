@@ -1,6 +1,6 @@
-# Example cross-vendor chain: build with Claude, review with Antigravity (agy), fix with Claude.
+# Example cross-vendor flow: build with Claude, review with Antigravity (agy), fix with Claude.
 # Requires AGY_ENABLED=on in /etc/agent-pool/config.
-# Usage: ap chain start examples/cross-vendor-review.yaml
+# Usage: ap flow start examples/cross-vendor-review.yaml
 
 name: cross-vendor-review
 description: Build with Claude, review with Gemini (agy), fix with Claude

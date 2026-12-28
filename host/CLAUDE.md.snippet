@@ -31,9 +31,9 @@ model/effort, run limit, state), then the `pool:` line `start` prints, and when 
 Run limit: default ~3h, `--timeout SECS` up to the max (see `capacity`). `timed_out` is not failed:
 check the branch and `result`, then `followup` with a longer `--timeout`.
 
-Chains (build -> review -> fix, run by the server; see /opt/agent-pool/docs/CHAINS.md):
+Flows (build -> review -> fix, run by the server; see /opt/agent-pool/docs/FLOWS.md):
 `--after J`, `--if 'findings(J) > 0'`, `--base-job J` on start/followup, placeholders like
-`{{result:J}}`. Chain files are started from a client with `ap chain start`.
+`{{result:J}}`. Flow files are started from a client with `ap flow start`.
 
 Writing briefs: the worker knows nothing except the brief and the repo. Include goal, relevant
 files, scope limits, and exact verification commands.

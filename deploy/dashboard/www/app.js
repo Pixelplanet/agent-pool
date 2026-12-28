@@ -1169,7 +1169,7 @@ function sandboxCell(jobId, j, reused) {
   const e = el("span", "sbx"), sb = ix.sandbox[jobId];
   if (sb) {
     const b = el("span", "sbx-n" + (reused ? " reused" : ""), sb.n);
-    b.title = `Sandbox ${sb.n} of this chain: job ${jobId}${j ? `, ${size(j)}` : ""}`;
+    b.title = `Sandbox ${sb.n} of this flow: job ${jobId}${j ? `, ${size(j)}` : ""}`;
     e.appendChild(b);
   }
   if (reused && sb) {

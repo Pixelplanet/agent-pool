@@ -351,7 +351,7 @@ cmd_chain() {
 
 # Fetch every pushed branch of a chain (one per job; followup steps work on their job's branch).
 chain_fetch() {
-  local cid=${1:?usage: ap chain fetch CHAIN_ID} j b pushed n=0 out
+  local cid=${1:?usage: ap flow fetch FLOW_ID} j b pushed n=0 out
   out=$(remote chain branches "$cid") || exit $?
   while IFS=$'\t' read -r j b pushed; do
     [[ -n "$j" ]] || continue
@@ -424,7 +424,7 @@ ap - send work to agent-pool workers (run inside a git repo)
                                   (flow keys until:, again:)
   ap start ... --after J[,J] [--after-any] [--if 'findings(J) > 0'] [--base-job J]   (J: a job id, or ID#fN = its Nth followup)
                                   wait for other jobs; start from a job's pushed branch
-  ap flow start FLOW.yaml|TEMPLATE [--var K=V]   create a build -> review -> fix flow (alias: chain; docs/CHAINS.md)
+  ap flow start FLOW.yaml|TEMPLATE [--var K=V]   create a build -> review -> fix flow (alias: chain; docs/FLOWS.md)
                                   (give the flow a top-level description: and each step one)
   ap flow check FLOW.yaml|TEMPLATE [--var K=V]   validate it and show steps (starts nothing)
   ap flow templates               list reusable flow templates (.agent-pool/templates/, ~/.config/agent-pool/templates/, examples/)

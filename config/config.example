@@ -57,12 +57,12 @@ JOB_TTL_DAYS=7
 # --- Job history (dashboard & ap history) ---------------------------------
 # Lightweight sanitized stats (durations, tokens, cost, outcomes — never briefs, scripts, logs,
 # or result.md bodies) are kept in $STATE_DIR/history.jsonl after jobs are deleted (ap delete,
-# ap chain delete, agentctl gc) and pruned on `agentctl gc`.
+# ap flow delete, agentctl gc) and pruned on `agentctl gc`.
 HISTORY_ENABLED=on
 HISTORY_MAX_DAYS=90
 HISTORY_MAX_ENTRIES=2000
 DASHBOARD_HISTORY_LIMIT=200
-# Queue order: chains and jobs that have started go first (oldest first), then the rest in
+# Queue order: flows and jobs that have started go first (oldest first), then the rest in
 # the order they were queued. Later jobs may start ahead of the first waiting one only if
 # that can't delay it (they end before it fits, or still fit next to it). If that job waits
 # for the server's RAM or CPU load instead (which can't be predicted), later jobs may pass
@@ -97,7 +97,7 @@ WORKER_EFFORT=
 # --- Other model providers (optional) ------------------------------------------------
 # Workers run Claude Code. Without --provider they use the Claude login above. A provider (an
 # API-key endpoint) is any endpoint that speaks the Anthropic Messages API; a job picks one with
-# --provider NAME (chains: provider: NAME). Keys never enter the sandboxes: the sbx proxy holds
+# --provider NAME (flows: provider: NAME). Keys never enter the sandboxes: the sbx proxy holds
 # them and swaps them in for a placeholder on requests to the endpoint's host.
 #
 # Endpoints live in the provider registry ($STATE_DIR/providers.json), managed as agentpool:
@@ -178,7 +178,7 @@ WORKER_EFFORT=
 #PROVIDER_REFRESH_H=24
 
 # --- Antigravity harness (optional) ----------------------------------------
-# Run Google Antigravity CLI (`agy`) workers with `--harness agy` (chains: `harness: agy`).
+# Run Google Antigravity CLI (`agy`) workers with `--harness agy` (flows: `harness: agy`).
 # Disabled by default. See kits/antigravity-mixin/README.md (you build the kit yourself; there is no prebuilt image).
 #
 # AGY_AUTH=login   Subscription OAuth via host credential proxy (needs a v3 kit/mixin that
@@ -211,7 +211,7 @@ AGY_ENV=
 AGY_MODELS_CACHE_HOURS=24
 
 # --- Codex harness (optional; ChatGPT subscription) ---------------------------
-# Run OpenAI Codex CLI workers with `--harness codex` (chains: `harness: codex`), on the sbx
+# Run OpenAI Codex CLI workers with `--harness codex` (flows: `harness: codex`), on the sbx
 # built-in `codex` agent and the host-side ChatGPT login. The VM only sees sentinels; the sbx
 # proxy adds the login. Disabled by default. Runbook: `agentctl codex login-help`, docs/AGENTS.md
 # "Codex harness", docs/PROVIDERS.md. One-time setup:
@@ -347,9 +347,9 @@ APDASH_SECRETS_INBOX=/run/agent-pool-dash-secrets/request.json
 APDASH_SECRETS_RESULT=/var/lib/agent-pool-dash/provider-result.json
 
 # A run that ends because the server went down (its runner died, e.g. a reboot) continues by
-# itself: as a fresh followup in its sandbox, at most AUTO_RESUME_MAX times per job; chain
+# itself: as a fresh followup in its sandbox, at most AUTO_RESUME_MAX times per job; flow
 # steps waiting on it carry on. Failed and timed-out runs are not resumed automatically
-# (ap chain resume ID does that). off = never.
+# (ap flow resume ID does that). off = never.
 AUTO_RESUME=on
 AUTO_RESUME_MAX=2
 
@@ -358,18 +358,18 @@ AUTO_RESUME_MAX=2
 #SBX_STATE_DIR=/home/agentpool/.local/state/sandboxes
 DISK_WARN_FREE_PCT=15
 
-# Chain-finished notifications: the server POSTs a short summary (state per step, findings,
-# cost) to this URL once per chain, e.g. https://ntfy.sh/<your-secret-topic> for your phone.
+# Flow-finished notifications: the server POSTs a short summary (state per step, findings,
+# cost) to this URL once per flow, e.g. https://ntfy.sh/<your-secret-topic> for your phone.
 NOTIFY_URL=
 
-# Artifacts (ap start --artifacts / chain key artifacts:): files a job keeps on the server after
+# Artifacts (ap start --artifacts / flow key artifacts:): files a job keeps on the server after
 # each run, e.g. a dev build. A run's files over this size are not kept.
 ARTIFACTS_MAX_MB=2048
 
 # Commit guard in every worker VM (pre-commit and pre-push hooks): refuses new files over
 # WORKER_MAX_FILE_MB and commits/pushes adding over WORKER_MAX_COMMIT_MB, so generated data
 # can't end up in pushed history by accident. A job lifts it with --allow-large-files
-# (chains: allow_large_files: true).
+# (flows: allow_large_files: true).
 WORKER_MAX_FILE_MB=5
 WORKER_MAX_COMMIT_MB=20
 

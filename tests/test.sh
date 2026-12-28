@@ -1180,7 +1180,7 @@ EOF
 git add briefs t35.yaml && git commit -qm "t35 chain"
 nc=$(ap chain list | grep -c '^c-' || true)
 out=$(ap chain check t35.yaml 2>&1)
-check "check: file OK, 4 steps" grep -q "chain file OK: 4 steps (nothing was started)" <<<"$out"
+check "check: file OK, 4 steps" grep -q "flow file OK: 4 steps (nothing was started)" <<<"$out"
 check "check: shows the fresh followup" grep -q "^fix | followup of build (fresh session) | same sandbox | .* | after build, review if findings(review) > 0" <<<"$out"
 check "check: started nothing" is "$(ap chain list | grep -c '^c-' || true)" "$nc"
 printf 'steps:\n  a:\n    profile: tiny\n    brief: see {{result:nope}}\n  b:\n    after: a\n    if: findings(a) > 0\n    brief: y\n' > bad35.yaml
@@ -1198,7 +1198,7 @@ check "chain wait: 124 while it runs" is "$rc" 124
 rc=0; wout=$(ap chain wait "$cid" --timeout 120 2>&1) || rc=$?
 check "chain wait: 0 when all done or skipped" is "$rc" 0
 check "chain wait: prints state changes" grep -qE "^[0-9]{2}:[0-9]{2} build: .*done" <<<"$wout"
-check "chain wait: last line" grep -q "chain $cid done" <<<"$wout"
+check "chain wait: last line" grep -q "flow $cid done" <<<"$wout"
 s=$(ap chain status "$cid" 2>/dev/null)
 check "chain status goes to stdout" grep -q "^STEP" <<<"$s"
 bj=$(ap chain status "$cid" --json | jq -r '.steps[] | select(.step=="build") | .job')
@@ -1314,7 +1314,7 @@ bj=$(ap chain status "$cid" --json | jq -r '.steps[0].job'); rj=$(ap chain statu
 check "precondition: review never pushed" is "$(mf "$rj" .branch_pushed)" false
 check "chain report has a PEAK-RAM column" grep -q "PEAK-RAM" <<<"$(ap chain report "$cid")"
 out=$(ap chain delete "$cid" --remote-branch 2>&1) && rc=0 || rc=$?
-check "chain delete --remote-branch goes past the unpushed job" is "$rc:$out" "0:deleted chain $cid"
+check "chain delete --remote-branch goes past the unpushed job" is "$rc:$out" "0:deleted flow $cid"
 nope "the build's branch is gone from the remote" git ls-remote --exit-code origin "agent/$bj"
 check "both jobs deleted" test ! -d "$J/$bj" -a ! -d "$J/$rj"
 
@@ -1579,9 +1579,9 @@ st43=$(ap chain status "$cid" --json | jq -r '[.steps[] | "\(.step)=\(.state)"] 
 check "loop: gate fails, fix, gate passes, later rounds skipped" is "$st43" "build=done test=failed fix=done test_2=done fix_2=skipped test_3=skipped fix_3=skipped"
 check "chain wait: fixed in a later round = success" is "$rc" 0
 "$AC" tick >/dev/null 2>&1
-check "notification sent once the chain finished" grep -q "^chain $cid: done" "$T/notify.txt"
+check "notification sent once the chain finished" grep -q "^flow $cid: done" "$T/notify.txt"
 "$AC" tick >/dev/null 2>&1
-check "only once" is "$(grep -c "^chain $cid:" "$T/notify.txt")" 1
+check "only once" is "$(grep -c "^flow $cid:" "$T/notify.txt")" 1
 kill "$NPID" 2>/dev/null; cp "$T/config.before-notify" "$AGENT_POOL_CONFIG"
 ap chain delete "$cid" >/dev/null
 
@@ -1765,7 +1765,7 @@ tpl_out=$(ap flow templates)
 check "ap flow templates lists built-in feature-flow" grep -q "feature-flow" <<<"$tpl_out"
 check "template listing shows declared task parameter" grep -q "task" <<<"$tpl_out"
 chk_ok=$(ap flow check feature-flow --var task="add widget" --var review_profile=small 2>&1) && rc=0 || rc=$?
-check "ap flow check expands --var and defaults" bash -c "[[ $rc == 0 ]] && grep -q 'chain file OK' <<<\"$chk_ok\""
+check "ap flow check expands --var and defaults" bash -c "[[ $rc == 0 ]] && grep -q 'flow file OK' <<<\"$chk_ok\""
 err=$(ap flow check feature-flow 2>&1 >/dev/null) || true
 check "missing required --var refused before upload" grep -q "requires --var task=VALUE" <<<"$err"
 mkdir -p "$T/proj/.agent-pool/templates"
@@ -4637,7 +4637,7 @@ nope "flow: until on a script step is refused" ap chain check "$T/b63.yaml"
 printf 'steps:\n  a:\n    profile: small\n    brief: x\n    again: 2\n' > "$T/b63.yaml"
 check "flow: again without until is refused, in flow words" grep -q 'again needs until' <<<"$(ap chain check "$T/b63.yaml" 2>&1)"
 # the documented example, as written: quotes and a comment behind them
-line=$(grep -m1 "^    until: '" "$ROOT/docs/CHAINS.md")
+line=$(grep -m1 "^    until: '" "$ROOT/docs/FLOWS.md")
 printf 'steps:\n  a:\n    profile: small\n    harness: vibe\n    brief: x\n%s\n    again: 1\n  b:\n    profile: small\n    brief: x\n    until: "echo \\"a # b\\""  # say "why"\n  c:\n    profile: small\n    brief: x\n    until: '"'"'echo it'"''"'s'"'"'\n' "$line" > "$T/d63.yaml"
 out=$(ap chain check "$T/d63.yaml" 2>&1)
 check "flow: a quoted until with a comment behind it is unquoted (the docs' example)" bash -c "grep -qF 'until: ! grep -q \"^- \[ \]\" docs/PORTING.md (at most' <<<\"\$1\" && grep -qF 'until: echo \"a # b\" (at most' <<<\"\$1\" && grep -qF \"until: echo it's (at most\" <<<\"\$1\"" _ "$out"
@@ -4705,12 +4705,12 @@ for bad in "$idC#f1;id" "$idC#x" "#f1" 'a#b' "$idC#f1,rm"; do
   nope "ssh gate still refuses '#' elsewhere: ${bad/$idC/JOB}" gate "agentctl start --profile small --package - --repo a/b --after $bad"
 done
 # --- ap stop during a flow's first run, then resume (it once waited for itself forever) ---
-printf 'steps:\n  build:\n    profile: small\n    brief: SLEEP=6 build it\n  fix:\n    followup_of: build\n    after: build\n    message: fix it\n' > "$T/s63.yaml"
+printf 'steps:\n  build:\n    profile: small\n    brief: SLEEP=12 build it\n  fix:\n    followup_of: build\n    after: build\n    message: fix it\n' > "$T/s63.yaml"
 for v in recorded missing; do
   cid=$(ap chain start "$T/s63.yaml" 2>/dev/null); bj=$(ap chain status "$cid" --json | jq -r '.steps[0].job')
   wait_status "$bj" running; sleep 1
   ap stop "$bj" >/dev/null; runner_gone "$bj" || true
-  check "stopped first run: its outcome is recorded ($v)" is "$(mf "$bj" .start_outcome)" stopped
+  check "stopped first run: its outcome is recorded ($v)" is "$(mf "$bj" .start_outcome)" stopped  # stopped well within its 12 s
   # a job stopped before this was fixed has no outcome
   [[ "$v" == recorded ]] || { jq '.start_outcome = null' "$J/$bj/meta.json" > "$T/m63" && cat "$T/m63" > "$J/$bj/meta.json"; }
   ap chain resume "$cid" >/dev/null

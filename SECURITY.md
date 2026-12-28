@@ -25,7 +25,7 @@ in the fix unless you prefer not to be named.
   allows, one owner touching another owner's jobs, a secret (GitHub token, provider key, harness login)
   reaching a VM, a log, a snapshot, the dashboard or a process argument when it should not,
   the dashboard writing more than its fixed inbox files, command or path injection through briefs,
-  chain files, config values or model names.
+  flow files, config values or model names.
 
 ## What is not
 - The agent inside a VM doing what its brief and the repository tell it to: that is the point of the tool.
@@ -40,7 +40,7 @@ in the fix unless you prefer not to be named.
 ## Hardening reminders
 Keep the GitHub token's repository list tight and protect `main` with branch protection; use the
 restricted ssh keys described in the README; keep `APDASH_WRITE`/`APDASH_SECRETS` off unless you need them;
-never store an OpenAI API key next to the Codex login; and never put keys in config files, briefs or chain files.
+never store an OpenAI API key next to the Codex login; and never put keys in config files, briefs or flow files.
 The repository includes a `.gitleaks.toml` for scanning your own fork for committed secrets.
 
 ## Supported versions

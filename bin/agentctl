@@ -756,7 +756,7 @@ desc_b64() {
 
 hm() { local s=$1; if (( s % 3600 == 0 )); then echo "$((s / 3600))h"; elif (( s >= 3600 )); then echo "$((s / 3600))h$(( s % 3600 / 60 ))m"; else echo "$((s / 60))m"; fi; }
 is_final() { case "$1" in done|unfinished|failed|stopped|timed_out|cancelled|skipped) return 0;; *) return 1;; esac; }
-# --until CMD / --max-turns-again N (docs/CHAINS.md, "Repeat until done").
+# --until CMD / --max-turns-again N (docs/FLOWS.md, "Repeat until done").
 UNTIL_AGAIN_DEFAULT=3; UNTIL_AGAIN_MAX=50
 until_why() {   # CMD N SCRIPT: prints what is wrong with the options, nothing when they are fine
   if [[ -z "$1" ]]; then [[ -z "$2" ]] || echo "--max-turns-again needs --until CMD"; return 0; fi
@@ -1071,7 +1071,7 @@ auto_resume() {
     id=$(jq -r .id "$m"); cid=$(jq -r '.chain // empty' "$m")
     mset "$id" '.interrupted = false | .auto_resumes = ((.auto_resumes // 0) + 1)'
     if [[ -n "$cid" && -f "$CHAINS/$cid.json" ]]; then
-      log "auto-resume: chain $cid (job $id was interrupted)" >> "$JOBS/$id/runner.log"
+      log "auto-resume: flow $cid (job $id was interrupted)" >> "$JOBS/$id/runner.log"
       ( CALLER="" chain_resume "$cid" --interrupted >/dev/null 2>&1 ) || true
     else
       log "auto-resume: job $id was interrupted" >> "$JOBS/$id/runner.log"
@@ -1430,7 +1430,7 @@ run_script() {
 }
 
 # The job's artifacts (paths/globs relative to the repo) as a tar on the server, per run, up to
-# ARTIFACTS_MAX_MB; fetched with `agentctl artifacts ID [--run N]` (ap artifacts / ap chain artifacts).
+# ARTIFACTS_MAX_MB; fetched with `agentctl artifacts ID [--run N]` (ap artifacts / ap flow artifacts).
 collect_artifacts() {
   local id=$1 d="$JOBS/$1" sb n size globs=()
   mapfile -t globs < <(jq -r '(.artifacts // [])[]' "$d/meta.json"); (( ${#globs[@]} )) || return 0
@@ -3851,7 +3851,7 @@ cmd_history() {
 # ---------- chains ----------
 CHAINS="$STATE_DIR/chains"
 valid_chain() { [[ "$1" =~ ^c-[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$ ]]; }
-need_chain() { valid_chain "${1:-}" || die "invalid chain id '${1:-}'"; [[ -f "$CHAINS/$1.json" ]] || die "no such chain: $1"; }
+need_chain() { valid_chain "${1:-}" || die "invalid flow id '${1:-}'"; [[ -f "$CHAINS/$1.json" ]] || die "no such flow: $1"; }
 
 # YAML subset -> JSON: "key: value", nested mappings by indentation, "key: |" block scalars,
 # [a, b] lists, # comments. A chain file can also simply be JSON.
@@ -4110,11 +4110,11 @@ chain_start() {
   while (($#)); do case $1 in
     --package) pkg_src=$2; shift 2;; --repo) repo=$2; shift 2;; --base) base=$2; shift 2;; --label) label=$2; shift 2;;
     --client-token) token=$2; shift 2;; --dry-run) dry=true; shift;;
-    *) die "chain start: unknown option $1";; esac; done
-  [[ "$pkg_src" == - ]] || die "chain start: --package - (a tar on stdin, as 'ap chain start' sends it)"
-  valid_repo "$repo" || die "chain start: --repo owner/name required"
-  valid_ref "$base" || die "chain start: invalid --base"
-  [[ -z "$label" ]] || valid_owner "$label" || die "chain start: invalid --label"
+    *) die "flow start: unknown option $1";; esac; done
+  [[ "$pkg_src" == - ]] || die "flow start: --package - (a tar on stdin, as 'ap flow start' sends it)"
+  valid_repo "$repo" || die "flow start: --repo owner/name required"
+  valid_ref "$base" || die "flow start: invalid --base"
+  [[ -z "$label" ]] || valid_owner "$label" || die "flow start: invalid --label"
   mkdir -p "$CHAINS"
   if [[ -n "$token" ]] && ! $dry; then token_begin "$token" || return 0; fi
   CHAIN_TMP="$STATE_DIR/.chain-tmp.$$"
@@ -4122,11 +4122,11 @@ chain_start() {
   rm -rf "${tmp:?}"; mkdir -p "$tmp/pkg"
   trap 'rm -rf "${CHAIN_TMP:?}"' EXIT
   read_limited "$tmp/package.tar" $((MAX_PACKAGE_MB * 1024 * 1024))
-  tar -xf "$tmp/package.tar" -C "$tmp/pkg" --no-same-owner --no-same-permissions || die "chain start: bad package"
+  tar -xf "$tmp/package.tar" -C "$tmp/pkg" --no-same-owner --no-same-permissions || die "flow start: bad package"
   local cf="" f; for f in chain.yaml chain.yml chain.json; do [[ -f "$tmp/pkg/$f" && ! -L "$tmp/pkg/$f" ]] && cf="$tmp/pkg/$f"; done
-  [[ -n "$cf" ]] || die "chain start: package has no chain.yaml"
-  local spec; spec=$(chain_parse "$cf" 2>"$tmp/parse.err") || die "chain start: can't read the chain file: $(sed 's/^jq: error[^:]*: //' "$tmp/parse.err" | head -1)"
-  spec=$(jq "$JQ_REPEAT" <<<"$spec" 2>"$tmp/parse.err") || die "chain start: $(sed 's/^jq: error[^:]*: //; s/ (at <.*$//' "$tmp/parse.err" | head -1)"
+  [[ -n "$cf" ]] || die "flow start: package has no flow file"
+  local spec; spec=$(chain_parse "$cf" 2>"$tmp/parse.err") || die "flow start: can't read the flow file: $(sed 's/^jq: error[^:]*: //' "$tmp/parse.err" | head -1)"
+  spec=$(jq "$JQ_REPEAT" <<<"$spec" 2>"$tmp/parse.err") || die "flow start: $(sed 's/^jq: error[^:]*: //; s/ (at <.*$//' "$tmp/parse.err" | head -1)"
 
   local errs; errs=$(jq -r "$JQ_AFTER"'
     . as $c | ((.steps // {}) | keys_unsorted) as $n
@@ -4155,8 +4155,8 @@ chain_start() {
             (if $v.base_job and ($n | index($v.base_job)) == null then "step \($k): base_job \($v.base_job): no such step" else empty end),
             (if $v.base_job and $c.steps[$v.base_job].followup_of then "step \($k): base_job must be a job step, not a followup" else empty end)
           end))
-      end' <<<"$spec") || die "chain start: invalid chain file"
-  [[ -z "$errs" ]] || die "chain start: $(head -5 <<<"$errs" | paste -sd ';' - | sed 's/;/; /g')"
+      end' <<<"$spec") || die "flow start: invalid flow file"
+  [[ -z "$errs" ]] || die "flow start: $(head -5 <<<"$errs" | paste -sd ';' - | sed 's/;/; /g')"
 
   # Order the steps so that each comes after everything it depends on.
   local order=() done_=" " progress name deps d ok all
@@ -4171,16 +4171,16 @@ chain_start() {
     done
     $progress || break
   done
-  (( ${#order[@]} == $(wc -w <<<"$all") )) || die "chain start: the steps depend on each other in a circle"
-  chain_lint "$spec" "$tmp/pkg/files" > "$tmp/lint" || die "chain start: $(grep '^error: ' "$tmp/lint" | head -5 | sed 's/^error: //' | paste -sd ';' - | sed 's/;/; /g')"
+  (( ${#order[@]} == $(wc -w <<<"$all") )) || die "flow start: the steps depend on each other in a circle"
+  chain_lint "$spec" "$tmp/pkg/files" > "$tmp/lint" || die "flow start: $(grep '^error: ' "$tmp/lint" | head -5 | sed 's/^error: //' | paste -sd ';' - | sed 's/;/; /g')"
   if $dry; then
-    echo "chain file OK: ${#order[@]} steps (nothing was started)"
+    echo "flow file OK: ${#order[@]} steps (nothing was started)"
     a=$(desc_norm "$(jq -r '.description // empty' <<<"$spec")"); [[ -z "$a" ]] || echo "description: $a"
     for name in "${order[@]}"; do chain_plan_line "$spec" "$name"; done
     sed -n 's/^warning: /warning: /p' "$tmp/lint"
     return 0
   fi
-  sed -n 's/^warning: /chain start: warning: /p' "$tmp/lint" >&2
+  sed -n 's/^warning: /flow start: warning: /p' "$tmp/lint" >&2
 
   local cid; cid="c-$(date +%Y%m%d-%H%M%S)-$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')"
   local -A ref=() root=()
@@ -4217,7 +4217,7 @@ chain_start() {
       local srun; srun=$(jq -r '.run // empty' <<<"$v")
       if [[ -n "$srun" ]]; then msgsrc="(script step) $srun"
       elif [[ -n "$(jq -r '.message_file // empty' <<<"$v")" ]]; then
-        rf=$(chain_file "$(jq -r .message_file <<<"$v")") || { chain_rollback; die "chain start: step $name: message_file is not in the package"; }
+        rf=$(chain_file "$(jq -r .message_file <<<"$v")") || { chain_rollback; die "flow start: step $name: message_file is not in the package"; }
         msgsrc=$(cat "$rf")
       else msgsrc=$(jq -r .message <<<"$v"); fi
       msgsrc=$(chain_rename "$msgsrc" "$v")
@@ -4232,7 +4232,7 @@ chain_start() {
       for k in model effort timeout; do a=$(jq -r --arg k "$k" '.[$k] // empty' <<<"$v"); [[ -n "$a" ]] && fargs+=("--$k" "$a"); done
       a=$(jq -r '.until // empty' <<<"$v")
       [[ -z "$a" ]] || fargs+=(--until-b64 "$(printf '%s' "$a" | base64 -w0)" --max-turns-again "$(jq -r --argjson d "$UNTIL_AGAIN_DEFAULT" 'if .again == null then $d else .again end' <<<"$v")")
-      "$ROOT/bin/agentctl" "${fargs[@]}" >/dev/null 2>"$sd/err" || { chain_rollback; die "chain start: step $name: $(tail -1 "$sd/err")"; }
+      "$ROOT/bin/agentctl" "${fargs[@]}" >/dev/null 2>"$sd/err" || { chain_rollback; die "flow start: step $name: $(tail -1 "$sd/err")"; }
       ref[$name]="$jid#f$(cat "$JOBS/$jid/.last_entry")"
     else
       kind=job
@@ -4241,11 +4241,11 @@ chain_start() {
       local jrun own=""; jrun=$(jq -r '.run // empty' <<<"$v")
       [[ -n "$jrun" ]] && msgsrc="(script step) $jrun"
       for a in $(jq -r "$JQ_AFTER"'listof("brief_files")[]' <<<"$v"); do
-        rf=$(chain_file "$a") || { chain_rollback; die "chain start: step $name: brief_files: $a is not in the package"; }
+        rf=$(chain_file "$a") || { chain_rollback; die "flow start: step $name: brief_files: $a is not in the package"; }
         msgsrc+="$(cat "$rf")"$'\n\n'
       done
       if [[ -n "$(jq -r '.brief_file // empty' <<<"$v")" ]]; then
-        rf=$(chain_file "$(jq -r .brief_file <<<"$v")") || { chain_rollback; die "chain start: step $name: brief_file is not in the package"; }
+        rf=$(chain_file "$(jq -r .brief_file <<<"$v")") || { chain_rollback; die "flow start: step $name: brief_file is not in the package"; }
         own=$(cat "$rf")
       elif [[ -n "$(jq -r '.brief // empty' <<<"$v")" ]]; then own=$(jq -r .brief <<<"$v"); fi
       msgsrc+=$own
@@ -4260,7 +4260,7 @@ chain_start() {
         dfall=$(desc_from_file "$tmp/desc-src.md")
       fi
       a=$(jq -r '.setup_file // empty' <<<"$v")
-      if [[ -n "$a" ]]; then rf=$(chain_file "$a") || { chain_rollback; die "chain start: step $name: setup_file is not in the package"; }; cp "$rf" "$sd/setup.sh"; fi
+      if [[ -n "$a" ]]; then rf=$(chain_file "$a") || { chain_rollback; die "flow start: step $name: setup_file is not in the package"; }; cp "$rf" "$sd/setup.sh"; fi
       bj=$(jq -r '.base_job // empty' <<<"$v")
       if [[ -z "$bj" && "$repo_state" != remote && -f "$tmp/pkg/repo.bundle" ]]; then
         ln "$tmp/pkg/repo.bundle" "$sd/repo.bundle" 2>/dev/null || cp "$tmp/pkg/repo.bundle" "$sd/repo.bundle"
@@ -4285,7 +4285,7 @@ chain_start() {
       [[ -n "$bj" ]] && sargs+=(--base-job "${ref[$bj]}")
       # err lives outside $sd: a file created there while tar reads it makes tar exit 1 ("file changed as we read it").
       out=$(tar -C "$sd" -cf - . | "$ROOT/bin/agentctl" "${sargs[@]}" 2>"$tmp/err-$name") \
-        || { chain_rollback; die "chain start: step $name: $(grep -v -e '^pool:' -e ' | ' "$tmp/err-$name" | tail -1)"; }
+        || { chain_rollback; die "flow start: step $name: $(grep -v -e '^pool:' -e ' | ' "$tmp/err-$name" | tail -1)"; }
       ref[$name]=$out; root[$name]=$out; created+=("$out")
     fi
     steps_json=$(jq -c --arg n "$name" --arg k "$kind" --arg r "${ref[$name]}" --arg t "$task" --arg ro "$(jq -r '.round_of // empty' <<<"$v")" \
@@ -4300,7 +4300,7 @@ chain_start() {
   token_end "$cid"
   echo "$cid"
   {
-    echo "chain $cid ($(jq -r '.name // "unnamed"' <<<"$spec")): ${#order[@]} steps"
+    echo "flow $cid ($(jq -r '.name // "unnamed"' <<<"$spec")): ${#order[@]} steps"
     for name in "${order[@]}"; do chain_report_line "$name" "${ref[$name]}"; done
     usage_json | jq -r '"pool: cpu \(.cpus_used)/\(.cpus_total) mem \(.mem_gb_used)/\(.mem_gb_total) GB, running \(.running), queued \(.queued), waiting \(.waiting)"'
   } >&2
@@ -4371,7 +4371,7 @@ chain_status_json() {
 CHAIN_FINAL="done skipped unfinished failed timed_out stopped cancelled deleted"
 chain_wait() {
   local cid=${1:-} limit=3600 start cur prev="" bad; need_chain "$cid"; shift || true
-  while (($#)); do case $1 in --timeout) limit=$2; shift 2;; *) die "chain wait: unknown option $1";; esac; done
+  while (($#)); do case $1 in --timeout) limit=$2; shift 2;; *) die "flow wait: unknown option $1";; esac; done
   [[ "$limit" =~ ^[0-9]+$ ]] && (( limit >= 1 && limit <= 86400 )) || die "--timeout 1..86400 seconds"
   start=$(now)
   while :; do
@@ -4383,7 +4383,7 @@ chain_wait() {
     done
     prev=$cur
     if ! awk -F'\t' -v f=" $CHAIN_FINAL " 'index(f, " " $2 " ") == 0 { exit 1 }' <<<"$cur"; then
-      if (( $(now) - start >= limit )); then echo "chain $cid still running after ${limit}s"; return 124; fi
+      if (( $(now) - start >= limit )); then echo "flow $cid still running after ${limit}s"; return 124; fi
       sleep 10; continue
     fi
     # A step that failed in one round is fine if a later round of it ended done.
@@ -4393,8 +4393,8 @@ chain_wait() {
       | [$s | to_entries[] | .key as $i | .value | select(.st != "done" and .st != "skipped")
           | select(. as $x | [$s[$i + 1:][] | select(($base[.n] // .n) == ($base[$x.n] // $x.n) and .st == "done")] | length == 0)
           | "\(.n) \(.st)"] | join(", ")')
-    if [[ -n "$bad" ]]; then echo "chain $cid ended: $bad"; return 1; fi
-    echo "chain $cid done"; return 0
+    if [[ -n "$bad" ]]; then echo "flow $cid ended: $bad"; return 1; fi
+    echo "flow $cid done"; return 0
   done
 }
 
@@ -4569,24 +4569,24 @@ chain_resume() {
         echo "$name: waiting again"; resumed=$((resumed + 1));;
     esac
   done < <(chain_status_json "$cid" | jq -r '.steps[] | "\(.step)\t\(.ref)\t\(.state)"')
-  (( resumed > 0 )) || echo "nothing to resume in chain $cid"
+  (( resumed > 0 )) || echo "nothing to resume in flow $cid"
 }
 # Change model, effort (or, for a job step, the provider or harness) of a step that hasn't started yet.
 chain_set() {
   local cid=${1:-} step=${2:-} ref id model="" effort="" provider="" harness="" n desc=""; need_chain "$cid"; chain_owner_ok "$cid"; shift 2 || true
   while (($#)); do case $1 in --model) model=$2; shift 2;; --effort) effort=$2; shift 2;;
     --desc) desc=$2; shift 2;; --desc-b64) desc=$(desc_b64 "$2") || exit 2; shift 2;;
-    --provider) provider=$2; shift 2;; --harness) harness=$2; shift 2;; *) die "chain set: unknown option $1";; esac; done
+    --provider) provider=$2; shift 2;; --harness) harness=$2; shift 2;; *) die "flow set: unknown option $1";; esac; done
   desc=$(desc_norm "$desc")
   ref=$(jq -r --arg s "$step" '.steps[] | select(.name == $s) | .ref' "$CHAINS/$cid.json")
-  [[ -n "$ref" ]] || die "chain set: no step '$step'"
+  [[ -n "$ref" ]] || die "flow set: no step '$step'"
   id=${ref%%#*}
   if [[ "$ref" == *"#f"* ]]; then
     n=${ref##*#f}
-    [[ -z "$provider" ]] || die "chain set: $step continues in its job's sandbox and keeps its provider; make it a job step (base_job) to use another one"
-    [[ -z "$harness" ]] || die "chain set: $step continues in its job's sandbox and keeps its harness; make it a job step (base_job) to use another one"
+    [[ -z "$provider" ]] || die "flow set: $step continues in its job's sandbox and keeps its provider; make it a job step (base_job) to use another one"
+    [[ -z "$harness" ]] || die "flow set: $step continues in its job's sandbox and keeps its harness; make it a job step (base_job) to use another one"
     jq -e --argjson n "$n" '.followup_queue[] | select(.n == $n) | .status | IN("pending","waiting")' "$JOBS/$id/meta.json" >/dev/null \
-      || die "chain set: $step has already started"
+      || die "flow set: $step has already started"
     POLICY_WARN=""
     [[ -z "$effort" ]] || check_effort_for "$(job_harness "$id")" "$effort" \
       "${model:-$(jq -r --argjson n "$n" '(.followup_queue[] | select(.n == $n) | .model) // .model // empty' "$JOBS/$id/meta.json")}"
@@ -4596,15 +4596,15 @@ chain_set() {
       (if $m != "" then .model = $m | .avoid = $pa else . end) | (if $e != "" then .effort = $e else . end)
       | (if $d != "" then .description = $d | .description_auto = false else . end) else . end)'
   else
-    [[ "$(mget "$id" .runs)" == 0 && "$(mget "$id" .status)" =~ ^(waiting|queued)$ ]] || die "chain set: $step has already started"
+    [[ "$(mget "$id" .runs)" == 0 && "$(mget "$id" .status)" =~ ^(waiting|queued)$ ]] || die "flow set: $step has already started"
     [[ -z "$harness" ]] || check_harness "$harness"
     [[ "$harness" != "$(job_harness "$id")" ]] || harness=""   # same harness: nothing changes (keeps model/provider)
-    [[ -z "$provider" ]] || valid_provider "$provider" || [[ "$provider" == claude ]] || die "chain set: unknown provider '$provider'"
+    [[ -z "$provider" ]] || valid_provider "$provider" || [[ "$provider" == claude ]] || die "flow set: unknown provider '$provider'"
     local h; h=${harness:-$(job_harness "$id")}
     local pv; pv=${provider:-$(mget "$id" .provider)}; [[ "$pv" == claude ]] && pv=""
     local tg=claude msrc=explicit; POLICY_WARN=""
     if [[ "$h" == agy || "$h" == codex || "$h" == vibe ]]; then
-      [[ -z "$provider" || "$provider" == claude ]] || die "chain set: --provider cannot be combined with --harness $h"
+      [[ -z "$provider" || "$provider" == claude ]] || die "flow set: --provider cannot be combined with --harness $h"
       pv=""; tg=$h
     elif [[ -n "$pv" ]]; then tg="provider:$pv"; fi
     # A model given is checked (config and the owner's policy); a harness or provider switch without
@@ -4616,7 +4616,7 @@ chain_set() {
       if [[ "$tg" != claude ]]; then model=$(policy_default "$tg") || exit 2
       elif policy_has_order claude; then model=$(policy_default claude) || exit 2
       else ( policy_default claude >/dev/null ) || exit 2; fi
-      [[ "$tg" != provider:* || -n "$model" ]] || die "chain set: provider $pv has no default model; pass --model"
+      [[ "$tg" != provider:* || -n "$model" ]] || die "flow set: provider $pv has no default model; pass --model"
     fi
     # The effort: one given is checked for the (new) harness and model; a stored one that the new
     # harness or model doesn't accept is dropped (the step then runs with the default effort).
@@ -4663,18 +4663,18 @@ chain_set() {
 chain_logs() {
   local cid=${1:-} step=${2:-} ref; need_chain "$cid"; shift 2 || true
   ref=$(jq -r --arg s "$step" '.steps[] | select(.name == $s) | .ref' "$CHAINS/$cid.json")
-  [[ -n "$ref" ]] || die "chain logs: no step '$step' (steps: $(jq -r '[.steps[].name] | join(", ")' "$CHAINS/$cid.json"))"
+  [[ -n "$ref" ]] || die "flow logs: no step '$step' (steps: $(jq -r '[.steps[].name] | join(", ")' "$CHAINS/$cid.json"))"
   cmd_logs "${ref%%#*}" "$@"
 }
 
-chain_owner_ok() { [[ -z "$CALLER" || "$(jq -r .owner "$CHAINS/$1.json")" == "$CALLER" ]] || die "chain $1 belongs to '$(jq -r .owner "$CHAINS/$1.json")'"; }
+chain_owner_ok() { [[ -z "$CALLER" || "$(jq -r .owner "$CHAINS/$1.json")" == "$CALLER" ]] || die "flow $1 belongs to '$(jq -r .owner "$CHAINS/$1.json")'"; }
 
 chain_stop() {
   local cid=${1:-} j; need_chain "$cid"; chain_owner_ok "$cid"
   for j in $(jq -r '[.steps[].job] | unique | .[]' "$CHAINS/$cid.json"); do
     if [[ -f "$JOBS/$j/meta.json" ]]; then cmd_stop "$j" >/dev/null; fi
   done
-  echo "stopped chain $cid"
+  echo "stopped flow $cid"
 }
 
 chain_delete() {
@@ -4687,16 +4687,16 @@ chain_delete() {
     ( cmd_delete "$j" "${args[@]}" >/dev/null ) || kept+=("$j")
   done
   if ((${#kept[@]})); then
-    echo "chain $cid: deleted all jobs except ${kept[*]} (their branch could not be deleted; retry, or delete without --remote-branch)" >&2
+    echo "flow $cid: deleted all jobs except ${kept[*]} (their branch could not be deleted; retry, or delete without --remote-branch)" >&2
     return 1
   fi
   rm -f -- "${CHAINS:?}/${cid:?}.json"
-  echo "deleted chain $cid"
+  echo "deleted flow $cid"
 }
 
 chain_list() {
   local owner=""; [[ "${1:-}" == --mine ]] && owner=${CALLER:-local}
-  local fs=("$CHAINS"/*.json); ((${#fs[@]})) || { echo "(no chains)"; return; }
+  local fs=("$CHAINS"/*.json); ((${#fs[@]})) || { echo "(no flows)"; return; }
   jq -s -r --arg o "$owner" --argjson n "$(now)" '
     (["CHAIN","NAME","OWNER","STEPS","AGE"] | @tsv),
     (map(select($o == "" or .owner == $o)) | sort_by(.created_at)[]
@@ -4708,10 +4708,10 @@ cmd_chain() {
   case "$sub" in
     start|status|logs|stop|delete|list|wait|report|results|branches|resume|set) "chain_$sub" "$@";;
     artifacts) need_chain "${1:-}"; local aref; aref=$(jq -r --arg s "${2:-}" '.steps[] | select(.name == $s) | .ref // empty' "$CHAINS/$1.json")
-      [[ -n "$aref" ]] || die "chain artifacts: no step '${2:-}'"; local an; an=$(ref_run "$aref")
-      [[ -n "$an" ]] || die "chain artifacts: step '$2' has not run"   # never fall back to another step's run
+      [[ -n "$aref" ]] || die "flow artifacts: no step '${2:-}'"; local an; an=$(ref_run "$aref")
+      [[ -n "$an" ]] || die "flow artifacts: step '$2' has not run"   # never fall back to another step's run
       cmd_artifacts "${aref%%#*}" --run "$an";;
-    *) die "chain: start --package - [--dry-run] | status ID [--json] | wait ID [--timeout S] | report ID [--json] | results ID | branches ID | resume ID | set ID STEP [--model M] [--effort E] [--provider P] [--harness H] [--desc TEXT|--desc-b64 B64] | logs ID STEP | artifacts ID STEP | stop ID | delete ID [--remote-branch] | list [--mine]";;
+    *) die "flow: start --package - [--dry-run] | status ID [--json] | wait ID [--timeout S] | report ID [--json] | results ID | branches ID | resume ID | set ID STEP [--model M] [--effort E] [--provider P] [--harness H] [--desc TEXT|--desc-b64 B64] | logs ID STEP | artifacts ID STEP | stop ID | delete ID [--remote-branch] | list [--mine]";;
   esac
 }
 
@@ -5123,7 +5123,7 @@ cmd_snapshot() {
       {total_gb: ($t | gb), used_gb: ($u | gb), free_gb: ($a | gb),
        vms_gb: (if $vm == "" then null else ($vm | tonumber | gb) end), jobs_gb: (if $jb == "" then null else ($jb | tonumber | gb) end)}' > "$w/disk.json"
     jq -e --argjson p "$DISK_WARN_FREE_PCT" '.free_gb < .total_gb * $p / 100' "$w/disk.json" >/dev/null 2>&1 \
-      && warnings+=("disk: only $(jq -r .free_gb "$w/disk.json") GB free of $(jq -r .total_gb "$w/disk.json") GB; delete finished jobs (ap delete ID, ap chain delete ID) to free their sandboxes")
+      && warnings+=("disk: only $(jq -r .free_gb "$w/disk.json") GB free of $(jq -r .total_gb "$w/disk.json") GB; delete finished jobs (ap delete ID, ap flow delete ID) to free their sandboxes")
   else echo null > "$w/disk.json"; fi
   schedule_json > "$w/plan.json" 2>/dev/null || echo '{"queue": []}' > "$w/plan.json"
   # Codex: no secret or sbx calls here (the login state is not known to the snapshot).
@@ -6987,7 +6987,7 @@ notify_chains() {
       | .steps as $s
       | [$s | to_entries[] | .key as $i | .value | select(.state | IN("unfinished","failed","timed_out","stopped","cancelled"))
           | select(. as $x | [$s[$i + 1:][] | select(($base[.step] // .step) == ($base[$x.step] // $x.step) and .state == "done")] | length == 0)] as $bad
-      | "chain \(.name // .id): " + (if ($bad | length) == 0 then "done" else "needs a look" end)' <<<"$out") || continue
+      | "flow \(.name // .id): " + (if ($bad | length) == 0 then "done" else "needs a look" end)' <<<"$out") || continue
     msg=$(jq -r '([.steps[] | "\(.step): \(.state)" + (if .findings then " (\(.findings | sub("^FINDINGS:\\s*"; "")))" else "" end)] | join("\n"))
       + "\n" + (if .total.cost_usd > 0 then "cost $\(.total.cost_usd * 100 | round / 100)" else "" end)' <<<"$out" 2>/dev/null) || continue
     if curl -fsS -m 15 -H "Title: $title" -d "$msg" "$NOTIFY_URL" >/dev/null 2>&1; then
@@ -7046,9 +7046,9 @@ agentctl - Claude Code worker jobs in Docker Sandboxes
                                         (--remote-branch: also delete agent/ID on GitHub)
   history [--limit N] [--status S] [--repo R] [--mine] [--json]   archived job stats (kept after delete)
   capacity [--json]                     resource budget, queue (order, reason, estimated start), profiles
-  flow start --package - [--dry-run]    create all steps of a flow file (alias: chain; see docs/CHAINS.md)
+  flow start --package - [--dry-run]    create all steps of a flow file (alias: chain; see docs/FLOWS.md)
   flow status|wait|report|results|branches|logs|stop|delete|list   steps, states, times, tokens, findings
-  start/followup/chain start --client-token T   a retry with the same T is not done twice
+  start/followup/flow start --client-token T   a retry with the same T is not done twice
   Dependencies on start/followup: --after J[,J] [--after-any] [--if EXPR] [--base-job J]
   gc                                    (admin) delete finished jobs older than ${JOB_TTL_DAYS}d
   snapshot --json                       (admin) sanitized read-only state for the dashboard

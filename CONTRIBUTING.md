@@ -2,7 +2,7 @@
 
 Thanks for helping. agent-pool is a set of bash and jq scripts (`bin/agentctl` is the big one), a jq
 scheduler (`lib/sched.jq`), a few systemd units, a static dashboard (`deploy/dashboard`) and the docs
-that agents read (`docs/AGENTS.md`, `docs/CHAINS.md`, `client/claude/agents/remote-worker.md`). Start with the
+that agents read (`docs/AGENTS.md`, `docs/FLOWS.md`, `client/claude/agents/remote-worker.md`). Start with the
 [README](README.md) and [docs/AGENTS.md](docs/AGENTS.md).
 
 By contributing you agree that your contribution is licensed under the [Apache License 2.0](LICENSE).
@@ -11,7 +11,7 @@ Report security problems privately, see [SECURITY.md](SECURITY.md).
 ## Ground rules
 - **Tests with every change.** New behaviour or a fixed bug gets a check in `tests/test.sh` (the next
   free section number, or the section it belongs to). Keep the existing checks green.
-- **Docs in sync.** If agents or admins would act differently, update `docs/AGENTS.md`, `docs/CHAINS.md`,
+- **Docs in sync.** If agents or admins would act differently, update `docs/AGENTS.md`, `docs/FLOWS.md`,
   `client/claude/agents/remote-worker.md`, `config/config.example` and the `agentctl` help text together.
 - **No private details, no secrets.** Fixtures and examples use placeholders (`example-org/webapp`,
   `OWNER/REPO`, `<server>`) and fake keys. Never commit real tokens, hostnames, e-mail addresses or
@@ -84,7 +84,7 @@ config `/etc/agent-pool/config`, which `install.sh` never overwrites).
    `sudo -u agentpool jq "now - .generated_at" /var/lib/agent-pool-dash/snapshot.json` (a few seconds).
    For a change to the real integration with `sbx` or a harness CLI, run `tests/smoke.sh OWNER/<scratch-repo>` too.
 Test, then deploy; don't deploy while jobs run if the change touches the scheduler, and keep the admin docs
-(`docs/AGENTS.md`, `docs/CHAINS.md`) in sync with what you deploy.
+(`docs/AGENTS.md`, `docs/FLOWS.md`) in sync with what you deploy.
 
 ## Pull requests
 Keep changes focused, say what you ran (the suite line, `TEST_ONLY` sections, a smoke test), and call out

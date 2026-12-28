@@ -64,7 +64,7 @@ systemctl --user -M "$POOL_USER@" is-active --quiet sbx-daemon.service \
   && echo "sbx daemon running" \
   || echo "WARNING: sbx daemon not running: systemctl --user -M $POOL_USER@ status sbx-daemon"
 
-step "Tick timer (resumes waiting chains after a restart)"
+step "Tick timer (resumes waiting flows after a restart)"
 install -m 644 -o "$POOL_USER" -g "$POOL_USER" "$ROOT/systemd/agent-pool-tick.service" "$POOL_HOME/.config/systemd/user/agent-pool-tick.service"
 install -m 644 -o "$POOL_USER" -g "$POOL_USER" "$ROOT/systemd/agent-pool-tick.timer" "$POOL_HOME/.config/systemd/user/agent-pool-tick.timer"
 systemctl --user -M "$POOL_USER@" daemon-reload

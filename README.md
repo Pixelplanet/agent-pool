@@ -65,7 +65,7 @@ both routes and troubleshooting: [kits/antigravity-mixin/README.md](kits/antigra
   login kept in the sbx proxy (never an API key; see [docs/AGENTS.md](docs/AGENTS.md)).
   Workers start subagents only when a job asks for it. An optional shared compile cache
   (sccache with Redis on the host) lets Rust builds reuse crates other jobs compiled.
-  Jobs queue until they fit. Started chains go first, so a chain runs through; smaller jobs fill
+  Jobs queue until they fit. Started flows go first, so a flow runs through; smaller jobs fill
   free room only where they can't delay the job at the head of the queue, so big jobs can't starve.
 - **Respects the live host.** A job also waits while the server itself is busy: too little free
   RAM (`HOST_MIN_FREE_MEM_GB`) or too high a load (`HOST_MAX_LOAD_PCT`). `capacity` shows the
@@ -367,7 +367,7 @@ A job also starts only when the server itself has room (live RAM and load headro
 RAM is a hard limit: the VM can't use more. CPU is a share.
 
 ## Dashboard
-A read-only web page with everything running, queued (with when it starts) and waiting, chain
+A read-only web page with everything running, queued (with when it starts) and waiting, flow
 steps, pool and server headroom, and what each sandbox VM costs the server right now. A
 collector under the `agentpool` user writes a sanitized snapshot; an unprivileged nginx
 container (a Portainer stack) shows it, reachable only over Tailscale. Setup and details:
@@ -379,7 +379,7 @@ container (a Portainer stack) shows it, reachable only over Tailscale. Setup and
 (`followup_of`), and run only if a condition holds (`if: findings(review) > 0`). Give the flow a
 top-level `description:` and each step one (a line saying what it does): the dashboard shows them. The server runs
 it by itself, so no agent has to wait (no tokens) and your PC can be off. Waiting jobs take no
-budget and survive a restart. Reference: [docs/CHAINS.md](docs/CHAINS.md); example:
+budget and survive a restart. Reference: [docs/FLOWS.md](docs/FLOWS.md); example:
 [examples/build-review-fix.yaml](examples/build-review-fix.yaml).
 
 ## Job lifecycle
@@ -397,7 +397,7 @@ delete --remote-branch: first deletes agent/<id> on GitHub, from inside the job'
 more it gets a short wrap-up turn (`WRAPUP_SECS`, default 10 min) to commit, push and write
 result.md. Its commits and tokens are kept, and `ap followup` continues it.
 `unfinished` means the model ended its turn, but the check given with `--until CMD` still fails after
-the allowed extra turns (`--max-turns-again N`; docs/CHAINS.md, "Repeat until done").
+the allowed extra turns (`--max-turns-again N`; docs/FLOWS.md, "Repeat until done").
 
 Server files: `/var/lib/agent-pool/jobs/<id>/`
 - `meta.json`
@@ -447,7 +447,7 @@ For new installs, `tests/smoke.sh` checks all of this end to end.
 
 ## Documentation
 - [docs/AGENTS.md](docs/AGENTS.md): the guide agents read (commands, profiles, models and harnesses, runbooks)
-- [docs/CHAINS.md](docs/CHAINS.md): flows (build -> review -> fix) and templates
+- [docs/FLOWS.md](docs/FLOWS.md): flows (build -> review -> fix) and templates
 - [docs/PROVIDERS.md](docs/PROVIDERS.md): endpoints, the provider registry, secrets flow, Codex and Vibe facts
 - [docs/DASHBOARD.md](docs/DASHBOARD.md): the dashboard, and the security of its two write routes
 - [docs/CLIENT-SETUP.md](docs/CLIENT-SETUP.md): what an agent does to set up a project

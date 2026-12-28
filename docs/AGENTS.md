@@ -34,13 +34,13 @@ Client machines use `ap <cmd>` from inside the repo. The host agent uses `ssh ag
 | Result | `result ID` (`--json`, `--run N`, `--all`), `ap fetch ID` | per run: model, effort, tokens, turns, duration, cost; shows the latest run's result.md (every run's is kept); the branch is `agent/ID` |
 | Continue | `followup ID` (message on stdin) | same VM, same size; same conversation, or `--fresh` for a new one; `--model`, `--effort`, `--timeout`; `--desc` when the work changes |
 | Clean up | `delete ID --remote-branch` | only when the user says so; omit the flag if a PR still uses the branch |
-| Script step | `ap start --run CMD`, `ap followup ID --run CMD`, chain key `run:` | a command in the sandbox, no model ($0); exit code = state; see `docs/CHAINS.md` |
-| Repeat until done | `ap start`/`ap followup … --until 'CMD' [--max-turns-again N]`, chain keys `until:`, `again:` | the run is done only when CMD exits 0 in the sandbox; else the same session goes on, at most N more turns (default 3); still failing = `unfinished`. Use it when a model tends to stop after a plan (Vibe); see `docs/CHAINS.md` |
-| Artifacts | `ap start --artifacts "dist/*.zip"`, chain key `artifacts:`; `ap artifacts ID [--run N] [DIR]`, `ap chain artifacts ID STEP [DIR]` | build outputs that shouldn't be committed: matching files are kept on the server after each run (repo-relative paths/globs, `**` works, no spaces) and unpacked into `./artifacts/…` |
-| Chain | `ap chain resume ID`, `ap chain set ID STEP --model M`, `ap chain check F.yaml`, `ap chain start F.yaml`, `ap chain wait ID --timeout 540`, `ap chain report ID`, `ap chain results ID`, `ap chain fetch ID` | a whole build → review → fix pipeline; see `docs/CHAINS.md` |
+| Script step | `ap start --run CMD`, `ap followup ID --run CMD`, flow key `run:` | a command in the sandbox, no model ($0); exit code = state; see `docs/FLOWS.md` |
+| Repeat until done | `ap start`/`ap followup … --until 'CMD' [--max-turns-again N]`, flow keys `until:`, `again:` | the run is done only when CMD exits 0 in the sandbox; else the same session goes on, at most N more turns (default 3); still failing = `unfinished`. Use it when a model tends to stop after a plan (Vibe); see `docs/FLOWS.md` |
+| Artifacts | `ap start --artifacts "dist/*.zip"`, flow key `artifacts:`; `ap artifacts ID [--run N] [DIR]`, `ap flow artifacts ID STEP [DIR]` | build outputs that shouldn't be committed: matching files are kept on the server after each run (repo-relative paths/globs, `**` works, no spaces) and unpacked into `./artifacts/…` |
+| Flow | `ap flow resume ID`, `ap flow set ID STEP --model M`, `ap flow check F.yaml`, `ap flow start F.yaml`, `ap flow wait ID --timeout 540`, `ap flow report ID`, `ap flow results ID`, `ap flow fetch ID` | a whole build → review → fix pipeline; see `docs/FLOWS.md` |
 | Wait for a job | `start … --after J [--if EXPR] [--base-job J]`, `followup J --after R --if …` | job waits as `waiting` (no budget); J is a job id or `ID#fN`, its Nth followup; placeholders like `{{result:J}}` |
 
-`ap` retries a dropped ssh connection (up to 3 times); a retried start, chain start or followup is
+`ap` retries a dropped ssh connection (up to 3 times); a retried start, flow start or followup is
 never done twice.
 
 ### Descriptions
@@ -48,7 +48,7 @@ never done twice.
 characters, saying in plain words what the job does, e.g. `--desc "Add usage-limit hold parsing to
 the Codex harness"`; not the repo or branch name. The dashboard shows it on the timeline, in the job
 details and on flow cards, so the user can tell what is running. A flow gets a top-level
-`description:` and each step its own `description:` (docs/CHAINS.md). `ap followup` takes `--desc`
+`description:` and each step its own `description:` (docs/FLOWS.md). `ap followup` takes `--desc`
 when the work changes; without it the job keeps its description. Without any, the server uses the
 brief's first line (a script job: `script: CMD`), shown dimmer, and `ap start` prints a note
 (so that first line is visible in the dashboard; the archived history keeps only given descriptions). The
@@ -144,8 +144,8 @@ queue (in the order they start; estimates assume running jobs use their full run
   start (`--json`: `.queue[]` with `position`, `starts_now`, `waiting_for`, `eta`). The estimate
   assumes running jobs use their full run limits, so jobs usually start earlier. `list` shows the
   same in its START column (`#2 ~19:23`), `status` in `.waiting_for`.
-- **Queue order:** chains (and jobs with their followups) that have already started go first,
-  oldest first. So a chain's next step gets the room its previous step frees, and a chain runs
+- **Queue order:** flows (and jobs with their followups) that have already started go first,
+  oldest first. So a flow's next step gets the room its previous step frees, and a flow runs
   through instead of queueing behind newer work at every step. Everything else follows in the
   order it was queued.
 - **Backfill:** a later job may start ahead of the first waiting one, but only if that can't
@@ -164,10 +164,10 @@ Add `--model` and `--effort` to `start`, or to a `followup` to switch for the ne
 shows the owner's model policy per harness and provider: the order, and for each model `ok`,
 `avoid` or `blocked`. Its order and states win over the prose rules below.
 - **Omit `--model` unless you have a reason.** The default is the first allowed, not-avoid model in
-  the owner's order (chain steps too).
+  the owner's order (flow steps too).
 - **`avoid`** models run only when you name them: `start` tags them `[avoid]` in the summary line
   and prints a `policy:` line. Give a one-line reason in the user table.
-- **`blocked`** models are refused at start, followup, `chain check` and `chain set`; the error
+- **`blocked`** models are refused at start, followup, `flow check` and `flow set`; the error
   lists the models to use instead. Pick one of those.
 - If the owner blocks a model while a job that named it is still queued, that job fails before its
   VM starts (`result` shows the next allowed model). Jobs that use the default are switched to the
@@ -203,20 +203,20 @@ allow-lists (`WORKER_MODELS`, ...) are the only limits. Then use ordinary judgem
 ## Subagents and ultracode
 Workers **can't start subagents** unless the job asks for it: their Claude Code runs without the
 `Agent` tool. That keeps a job's token use to one conversation.
-- `--subagents` (chain step: `subagents: true`): the worker may hand parts of the task to
+- `--subagents` (flow step: `subagents: true`): the worker may hand parts of the task to
   subagents when it decides to. Use it for tasks that clearly split (many independent files,
   research plus implementation).
-- `--ultracode` (chain step: `ultracode: true`): Claude Code's ultracode setting. The worker runs
+- `--ultracode` (flow step: `ultracode: true`): Claude Code's ultracode setting. The worker runs
   substantive tasks as workflows of many parallel agents that check each other. Thorough, but
   measured elsewhere at ~19x the cost of a normal run (9 agents, 27 min instead of 3). Only when
   the user asks for it, and preferably with a `large` or `huge` profile.
 
 ## Memory: what the numbers mean
-- `result`, `chain report` (PEAK-RAM) and `chain status` (RAM) show what a run used **inside**
+- `result`, `flow report` (PEAK-RAM) and `flow status` (RAM) show what a run used **inside**
   its VM, sampled every 15 s: peak, and live while it runs. That excludes the guest's file cache,
   so it is the number to choose profiles by.
 - A job at >= 90 % of its RAM for 2+ minutes shows `running(ram-at-limit)` in `list` and
-  "AT LIMIT" in `chain status`. Processes killed for lack of memory are reported as OOM kills
+  "AT LIMIT" in `flow status`. Processes killed for lack of memory are reported as OOM kills
   in `result` (and as the job's error when the run failed): rerun with a larger profile.
 - The dashboard's "Host RAM (touched)" is what the VM holds on the host: every page it touched,
   including its file cache. A review that only reads files can fill it; that is not the job
@@ -224,7 +224,7 @@ Workers **can't start subagents** unless the job asks for it: their Claude Code 
 - Workers have `/usr/bin/time -v` for measuring one command's peak memory.
 
 ## Script steps, resume and changing waiting steps
-- **Script steps** (`run: CMD` on a chain step, `ap start --run CMD`, `ap followup ID --run CMD`):
+- **Script steps** (`run: CMD` on a flow step, `ap start --run CMD`, `ap followup ID --run CMD`):
   the command runs in the sandbox's repo folder with no model ($0). Exit code 0 = `done`,
   otherwise `failed`. The result is the command, exit code, duration and the last 200 lines of
   output, so `{{result:test}}` can go into a fix brief, and `exit(test)` works in conditions
@@ -232,10 +232,10 @@ Workers **can't start subagents** unless the job asks for it: their Claude Code 
   (`cargo test` after the build, before the review) and for jobs that need no model (dev
   builds, eval baselines). Same run limit, RAM/CPU figures and compile cache as agent runs.
 - **Resume:** runs interrupted by a server restart continue by themselves (as a fresh followup
-  in their sandbox). For a failed or timed-out step, `ap chain resume ID` continues it the same
+  in their sandbox). For a failed or timed-out step, `ap flow resume ID` continues it the same
   way and lets the steps that were cancelled because of it wait again; finished steps keep their
-  results. A client disconnect (e.g. Tailscale) never stops a chain: it runs on the server.
-- **`ap chain set ID STEP --model M [--effort E] [--provider P]`** changes a step that hasn't
+  results. A client disconnect (e.g. Tailscale) never stops a flow: it runs on the server.
+- **`ap flow set ID STEP --model M [--effort E] [--provider P]`** changes a step that hasn't
   started. A followup step keeps its job's provider; to move it to another provider, make it a
   job step with `base_job`.
 - **Network:** sandboxes reach package registries, GitHub, AI APIs and the hosts the server
@@ -244,7 +244,7 @@ Workers **can't start subagents** unless the job asks for it: their Claude Code 
 ## Compile cache (Rust)
 If the server enables it, workers' cargo builds share compiled crates through a cache on the
 server (sccache): a crate one job compiled comes from the cache in every later job. Nothing to
-do in briefs or chains; results are keyed by compiler, sources and flags, so one cache for all
+do in briefs or flows; results are keyed by compiler, sources and flags, so one cache for all
 repositories is correct. What to expect and what helps:
 - Linking and test/example binaries are still built every time, so a cold workspace build takes
   roughly half as long, not no time (dependencies are most of the compile time).
@@ -258,7 +258,7 @@ repositories is correct. What to expect and what helps:
 Every worker VM refuses new files over 5 MB and commits or pushes adding over 20 MB (pre-commit
 and pre-push hooks), because pushed history can't be cleaned up without force-pushing. On
 A build once committed 118 MB of generated files by accident. If a job really has to
-commit large files, pass `--allow-large-files` (chain step: `allow_large_files: true`) and say
+commit large files, pass `--allow-large-files` (flow step: `allow_large_files: true`) and say
 so in the brief.
 
 ## Other model providers
@@ -272,8 +272,8 @@ DeepSeek or OpenRouter). The worker is still Claude Code; only the model behind 
   `pending` host, `key: none`, `(key missing in sbx)` or `DISABLED` means jobs there are refused
   or fail. Tell the user; don't work around it.
 - Keys, hosts and endpoints are the owner's business (admin commands on the server, never over
-  `ap`). Don't ask the user for an API key and never put one in a brief, a chain or a file.
-- `ap start --provider NAME` (chain step: `provider: NAME`; `NAME` is one `ap providers` lists, for
+  `ap`). Don't ask the user for an API key and never put one in a brief, a flow or a file.
+- `ap start --provider NAME` (flow step: `provider: NAME`; `NAME` is one `ap providers` lists, for
   example `deepseek`). Pick models from `ap models`, which also shows which ones the policy avoids
   or blocks for that provider.
   Without `--model` the provider's default model is used. A followup keeps the job's provider;
@@ -466,7 +466,7 @@ Rollback: remove the `PROVIDER_openrouter_*` lines, then as agentpool
 from `sbx policy ls`.
 
 ## Antigravity harness (agy)
-`--harness agy` (chain step: `harness: agy`) runs Google's Antigravity CLI instead of Claude Code,
+`--harness agy` (flow step: `harness: agy`) runs Google's Antigravity CLI instead of Claude Code,
 when the server has enabled it (`AGY_ENABLED=on`). `ap agy` shows whether it is enabled, how it
 authenticates (a Google subscription login kept in the sbx proxy, or a Gemini API key), the model
 list and the concurrency cap; `ap models` lists the `agy` target with agy's own model ids.
@@ -486,14 +486,14 @@ list and the concurrency cap; `ap models` lists the `agy` target with agy's own 
   [kits/antigravity-mixin/README.md](../kits/antigravity-mixin/README.md).
 
 ## Codex harness (ChatGPT subscription)
-`--harness codex` (chain step: `harness: codex`) runs OpenAI's Codex CLI instead of Claude Code,
+`--harness codex` (flow step: `harness: codex`) runs OpenAI's Codex CLI instead of Claude Code,
 on the server's ChatGPT subscription login. `ap codex` shows whether it is enabled, the login type, the model list
 and the last error; `ap models` lists the `codex` target with codex's live model list.
 - **When:** only when the user asks for Codex or ChatGPT (also for a cross-vendor review: only one the user asked to run on Codex). Pick models
   from `ap models`; without `--model` codex's own default (or the policy's default) is used.
   `--effort` takes `low medium high xhigh max ultra` (the server's `CODEX_EFFORTS`), limited to the
   levels the model lists (`gpt-5.5`: up to `xhigh`); another effort is refused.
-  `ap chain set ... --harness X` drops a stored effort the new harness doesn't accept, also on
+  `ap flow set ... --harness X` drops a stored effort the new harness doesn't accept, also on
   that job's queued followup steps (and their model, if the new harness can't run it).
 - **Never combine** `--harness codex` with `--provider`, `--subagents` or `--ultracode` (refused).
   A followup keeps the harness.
@@ -536,7 +536,7 @@ and the last error; `ap models` lists the `codex` target with codex's live model
   brief and the repository to OpenAI, as a provider step does to its provider.
 
 ## Mistral Vibe harness (Vibe API key)
-`--harness vibe` (chain step: `harness: vibe`) runs Mistral's coding agent `vibe` (**3.x**, programmatic mode,
+`--harness vibe` (flow step: `harness: vibe`) runs Mistral's coding agent `vibe` (**3.x**, programmatic mode,
 3.2.7 at the time of writing) in a sandbox made from Docker's Vibe kit, authenticated by the admin's **Vibe API key**, the one the
 Mistral subscription gives (no browser or OIDC sign-in inside VMs). `ap vibe` shows whether it is enabled,
 whether the `mistral` secret is stored, the Vibe version, models and caps; `ap models` lists the `vibe` target.
@@ -672,7 +672,7 @@ differences of 10–20 % are noise. For scale, from earlier jobs: a large opus j
    What a followup is good for is usually the *sandbox* (a warm cargo target dir cut a full
    workspace test from 14 to 4 minutes; generated test data and installed tools are kept), not
    the conversation. So:
-   - **`followup --fresh`** (or `fresh: true` on a chain's followup step): same sandbox, branch
+   - **`followup --fresh`** (or `fresh: true` on a flow's followup step): same sandbox, branch
      and working tree, but a new conversation that gets the message and the previous run's
      result.md. The default choice for fix steps.
    - **Warm followup** (the default without `--fresh`): for a job that **timed out mid-task**, or
@@ -698,8 +698,8 @@ differences of 10–20 % are noise. For scale, from earlier jobs: a large opus j
 - **Local multi-agent workflow:** design and review fan-out, adversarial verification, comparing
   alternatives. Cheap agents, each with fresh context.
 - **Pattern that worked best, and the default for non-trivial work:** build remotely → review
-  with fresh agent(s) → fix. Run it as a **chain** (`ap chain start chain.yaml`, see
-  `docs/CHAINS.md`): the server runs all steps by itself, without an agent waiting (no tokens)
+  with fresh agent(s) → fix. Run it as a **flow** (`ap flow start flow.yaml`, see
+  `docs/FLOWS.md`): the server runs all steps by itself, without an agent waiting (no tokens)
   and with the user's PC free to be off. Use the `review` profile for read-only code reviews,
   and end reviews with the `FINDINGS:` line so the fix step runs only when needed.
   - **small change:** a fresh agent gets the diff and the findings

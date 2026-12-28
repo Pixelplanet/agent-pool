@@ -52,8 +52,8 @@ Use another provider **only when the caller asks for it or `ap models` points to
 user said their Claude limits are tight), and pick its models from `ap models`.
 The worker's repository refuses files over 5 MB and commits over 20 MB; pass `--allow-large-files`
 only if the task really has to commit such files. For build outputs (installers, binaries) use
-`--artifacts "dist/*.zip target/release/app.exe"` (chain key `artifacts:`) instead of committing them:
-the files are kept on the server after each run and `ap artifacts ID [DIR]` / `ap chain artifacts ID
+`--artifacts "dist/*.zip target/release/app.exe"` (flow key `artifacts:`) instead of committing them:
+the files are kept on the server after each run and `ap artifacts ID [DIR]` / `ap flow artifacts ID
 STEP [DIR]` unpacks them locally.
 **Before choosing a model, run `ap models`.** It lists the server's model policy per harness and
 provider: the order (the first allowed, not-avoid model is the default) and which models are `ok`,
@@ -67,12 +67,12 @@ it (open-ended design, a bug a smaller model already failed on), and say why. Ad
 subtle logic. Stronger choices use more of the user's limits. *(Example only: with Claude that often
 means sonnet for most steps, haiku for mechanical ones and opus rarely; the server's policy may differ.)*
 `ap result` shows which model actually did the work; mention it in your report.
-`--harness agy` (chain `harness: agy`) runs Google's Antigravity CLI instead of Claude Code, with
+`--harness agy` (flow `harness: agy`) runs Google's Antigravity CLI instead of Claude Code, with
 Google's models: for cross-vendor reviews or when the user says Claude limits are tight (`ap agy`
 shows whether it is enabled). Pick models from `ap models` (the server default applies without
 `--model`); the largest models drain the subscription quota fastest, so use one only when a step
 really needs it and say why. Details in docs/AGENTS.md "Antigravity harness".
-`--harness codex` (chain `harness: codex`) runs OpenAI's Codex CLI on the server's ChatGPT subscription:
+`--harness codex` (flow `harness: codex`) runs OpenAI's Codex CLI on the server's ChatGPT subscription:
 **only when the user asks for Codex or ChatGPT** (`ap codex` shows whether it is enabled). Never with
 `--provider` or `--subagents`; the server runs one codex job at a time, more queue. `--effort` also
 takes `ultra` for codex, but a codex model may list fewer levels (`ap models`); an effort the model
@@ -81,7 +81,7 @@ doesn't list is refused at start. Error `codex_login_required` means the server 
 holds codex starts until the plan's reset time (at most 5 hours, else 30 minutes). Details in
 docs/AGENTS.md "Codex harness".
 
-`--harness vibe` (chain `harness: vibe`) runs Mistral's Vibe agent on the server's Mistral (Vibe) API key: **only when
+`--harness vibe` (flow `harness: vibe`) runs Mistral's Vibe agent on the server's Mistral (Vibe) API key: **only when
 the user asks for Mistral or Vibe** (`ap vibe` shows whether it is enabled). Models from `ap models`;
 `--effort` only the levels the server lists (`ap vibe`; by default `low`, `high` or `max`, others are refused).
 Model and effort apply to a new session: a followup resumes the session and keeps its model and effort (a note
@@ -108,21 +108,21 @@ in an ssh-agent, so it needs a passphrase nobody can type). `ap` already retries
 itself (and a retried start is never done twice). Don't retry in a loop: stop and pass ap's hint on
 to the caller.
 
-**For non-trivial work, prefer a chain** (build → fresh review → fix): write a small `chain.yaml`
-(see `docs/CHAINS.md` in the agent-pool repo; example `examples/build-review-fix.yaml`) and run
-`ap chain check chain.yaml` first (validates it, starts nothing), then `ap chain start chain.yaml`.
+**For non-trivial work, prefer a flow** (build → fresh review → fix): write a small `flow.yaml`
+(see `docs/FLOWS.md` in the agent-pool repo; example `examples/build-review-fix.yaml`) and run
+`ap flow check flow.yaml` first (validates it, starts nothing), then `ap flow start flow.yaml`.
 Every flow gets a top-level `description:` (one line: what the whole flow does) and every step its
 own `description:` (what that step does), like `--desc` above.
 The server runs all steps; you don't need to wait and relay. Reviews use `profile: review` and
 end with a `FINDINGS:` line; the fix is a `followup_of` the build (warm sandbox) with
 `fresh: true` (new conversation: much cheaper than resuming the build's) and
 `if: findings(review) > 0`. Put shared context in one file and list it in `brief_files`.
-Report the chain's step table like a single start. Wait with `ap chain wait <chain-id> --timeout 540`
+Report the flow's step table like a single start. Wait with `ap flow wait <flow-id> --timeout 540`
 (exit 0 = all done/skipped, 1 = a step failed or stayed unfinished, 124 = still running), then report with
-`ap chain report <chain-id>` (times, waits, tokens, findings), `ap chain results <chain-id>`
-(every step's result) and `ap chain fetch <chain-id>` (all branches).
+`ap flow report <flow-id>` (times, waits, tokens, findings), `ap flow results <flow-id>`
+(every step's result) and `ap flow fetch <flow-id>` (all branches).
 
-**Script steps** (`run: CMD` in a chain, or `ap start --run CMD` / `ap followup ID --run CMD`) run a
+**Script steps** (`run: CMD` in a flow, or `ap start --run CMD` / `ap followup ID --run CMD`) run a
 command in the sandbox with no model: tests, builds, benchmarks as gates at no token cost. Exit
 code 0 = done, otherwise failed; `{{result:STEP}}` holds the output tail, `exit(STEP)` works in `if:`.
 Put a test gate after the build (`followup_of: build`) and let the fix step run on `exit(test) != 0`.
@@ -130,11 +130,11 @@ Put a test gate after the build (`followup_of: build`) and let the fix step run 
 **Repeat until done** (`until: CMD` and `again: N` on a step; `--until 'CMD' --max-turns-again N` on `ap start`
 and `ap followup`): when the model ends its turn, CMD runs in the sandbox; exit 0 = done, otherwise the same
 session goes on, at most N more turns. Still failing = `unfinished`. Use it for models that tend to stop
-after a plan (Vibe), with a check that only passes when the work is done (`docs/CHAINS.md`).
+after a plan (Vibe), with a check that only passes when the work is done (`docs/FLOWS.md`).
 
-**When a chain didn't finish:** steps interrupted by a server restart resume by themselves. For a
-failed, timed-out or unfinished step, `ap chain resume <chain-id>` continues it in its sandbox and re-arms the
-steps that were cancelled because of it. `ap chain set <chain-id> STEP --model M` changes a step that
+**When a flow didn't finish:** steps interrupted by a server restart resume by themselves. For a
+failed, timed-out or unfinished step, `ap flow resume <flow-id>` continues it in its sandbox and re-arms the
+steps that were cancelled because of it. `ap flow set <flow-id> STEP --model M` changes a step that
 hasn't started (a followup step keeps its job's provider).
 
 Rust builds share a compile cache on the server automatically; pin the toolchain

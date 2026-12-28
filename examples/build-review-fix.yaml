@@ -1,6 +1,6 @@
 # Build -> independent review -> fix in the build's sandbox -> re-review if something was serious.
-# Start it from the project repo:  ap chain start build-review-fix.yaml
-# Reference: docs/CHAINS.md
+# Start it from the project repo:  ap flow start build-review-fix.yaml
+# Reference: docs/FLOWS.md
 name: build-review-fix
 # One line each, shown in the dashboard: what the flow and each step do, in plain words.
 description: Implement the change, review it independently, fix the findings
