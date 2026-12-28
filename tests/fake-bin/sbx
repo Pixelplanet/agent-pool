@@ -15,7 +15,7 @@ case $cmd in
     name="" cpus=0 mem=0 agent="" raw_args="$*"; while (($#)); do case $1 in
       --name) name=$2; shift 2;; --cpus) cpus=$2; shift 2;; --memory) mem=$2; shift 2;;
       -t|--env-file|-e|--kit|--kit-arg) shift 2;;
-      --no-progress) shift;; -*) shift;; *) agent=$1; shift;; esac; done
+      --skills) shift 2;; --no-progress) shift;; -*) shift;; *) agent=$1; shift;; esac; done
     [[ -n "$name" && ! -d "$FAKE_SBX_DIR/$name" ]] || { echo "create failed" >&2; exit 1; }
     mkdir -p "$FAKE_SBX_DIR/$name/home/agent"; echo stopped > "$FAKE_SBX_DIR/$name/state"
     echo "$cpus ${mem%g}" > "$FAKE_SBX_DIR/$name/size"
@@ -23,7 +23,7 @@ case $cmd in
     printf '%s\n' "$raw_args" > "$FAKE_SBX_DIR/$name/create-args";;
   exec)
     envs=(); wd=""
-    while [[ $1 == -* ]]; do case $1 in -e) envs+=("$2"); shift 2;; -w) wd=$2; shift 2;; -i|-t|-it) shift;; *) shift;; esac; done
+    while [[ $1 == -* ]]; do case $1 in -e) envs+=("$2"); shift 2;; -w) wd=$2; shift 2;; --env-file) while IFS= read -r l; do [[ -z "$l" ]] || envs+=("$l"); done < "$2"; shift 2;; -i|-t|-it) shift;; *) shift;; esac; done
     name=$1; shift
     root="$FAKE_SBX_DIR/$name"; [[ -d "$root" ]] || { echo "no such sandbox" >&2; exit 125; }
     echo running > "$root/state"
@@ -35,6 +35,13 @@ case $cmd in
     for e in "${envs[@]}"; do export "${e?}"; done
     [[ -z "${FAKE_SBX_EXEC_FAIL:-}" || " ${args[*]} " != *"$FAKE_SBX_EXEC_FAIL"* ]] || { echo "fake sbx: injected exec failure" >&2; exit 1; }
     exec "${args[@]}";;
+  run)  # run -d --name NAME: start it detached
+    [[ "$1 $2" == "-d --name" && -d "$FAKE_SBX_DIR/$3" ]] || { echo "fake sbx: unsupported run $*" >&2; exit 1; }
+    echo running > "$FAKE_SBX_DIR/$3/state"; touch "$FAKE_SBX_DIR/$3/detached";;
+  version) echo "sbx version v0.0.0-fake";;
+  daemon) [[ "$1" != status ]] || echo "  Logs:    ${FAKE_SBX_LOGS:-${SANDBOXES_STORAGE_ROOT:-/none}/daemon.log}";;
+  settings) # get|set KEY [VALUE]; as in real sbx, ssh agent forwarding is on until it is set
+    if [[ "$1" == set ]]; then echo "$3" > "$FAKE_SBX_DIR/setting.$2"; else cat "$FAKE_SBX_DIR/setting.$2" 2>/dev/null || echo true; fi;;
   stop) sleep "${FAKE_SBX_STOP_DELAY:-0}"   # a real VM takes a few seconds to stop
         for n in "$@"; do [[ -d "$FAKE_SBX_DIR/$n" ]] && echo stopped > "$FAKE_SBX_DIR/$n/state"; done; true;;
   rm)   for n in "$@"; do [[ $n == -* ]] || rm -rf "${FAKE_SBX_DIR:?}/$n"; done;;

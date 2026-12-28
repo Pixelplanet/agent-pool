@@ -382,6 +382,11 @@ it by itself, so no agent has to wait (no tokens) and your PC can be off. Waitin
 budget and survive a restart. Reference: [docs/FLOWS.md](docs/FLOWS.md); example:
 [examples/build-review-fix.yaml](examples/build-review-fix.yaml).
 
+## Local sandboxes: the same on your own computer
+`ap start --local` runs a job in a sandbox on this computer instead of the server: same brief, same result, and
+the branch comes straight back into your repository without touching GitHub. It needs Docker's `sbx` and a
+one-time setup: [docs/LOCAL.md](docs/LOCAL.md).
+
 ## Job lifecycle
 ```
 waiting ─► queued ─► starting ─► running ─► done | unfinished | failed | timed_out   (VM stopped, disk kept)
@@ -448,6 +453,7 @@ For new installs, `tests/smoke.sh` checks all of this end to end.
 ## Documentation
 - [docs/AGENTS.md](docs/AGENTS.md): the guide agents read (commands, profiles, models and harnesses, runbooks)
 - [docs/FLOWS.md](docs/FLOWS.md): flows (build -> review -> fix) and templates
+- [docs/LOCAL.md](docs/LOCAL.md): sandboxes on your own computer (`ap start --local`)
 - [docs/PROVIDERS.md](docs/PROVIDERS.md): endpoints, the provider registry, secrets flow, Codex and Vibe facts
 - [docs/DASHBOARD.md](docs/DASHBOARD.md): the dashboard, and the security of its two write routes
 - [docs/CLIENT-SETUP.md](docs/CLIENT-SETUP.md): what an agent does to set up a project

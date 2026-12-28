@@ -123,6 +123,9 @@ if $want_ap; then
   tdir="${XDG_DATA_HOME:-$HOME/.local/share}/agent-pool/templates"
   for t in "$ROOT"/examples/*.yaml; do put "$t" "$tdir/$(basename "$t")" "flow template"; done
   for t in "$ROOT"/examples/briefs/*; do put "$t" "$tdir/briefs/$(basename "$t")" "flow template file"; done   # brief_file: briefs/...
+  # What `ap start --local` needs (sandboxes on this computer).
+  ldir="${XDG_DATA_HOME:-$HOME/.local/share}/agent-pool/local"
+  for t in "$ROOT"/client/local/* "$ROOT"/worker/bootstrap.sh "$ROOT"/worker/git-guard.sh; do put "$t" "$ldir/$(basename "$t")" "local sandboxes"; done
   case ":$PATH:" in *":$bin:"*) ;; *) note "ap: NOTE $bin is not on your PATH; add it (e.g. in ~/.bashrc) or open a new shell";; esac
 fi
 

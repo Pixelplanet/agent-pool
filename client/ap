@@ -96,16 +96,22 @@ origin_repo() {
   echo "${BASH_REMATCH[1]}"
 }
 
-# Commit containing the working tree (tracked changes; plus untracked files if $1=true),
+# Commit containing the working tree (tracked and staged files; plus untracked files if $1=true),
 # without touching the user's index, branches or stash.
 snapshot_commit() {
-  local untracked=$1 idx; idx=$(mktemp)
-  GIT_INDEX_FILE=$idx git read-tree HEAD
+  local untracked=$1 idx how=(-u); idx=$(mktemp)
+  # From a copy of the user's index, so that new files they staged are in it.
+  local real; real=$(git rev-parse --git-path index)
+  if [[ -f "$real" ]]; then cp -p "$real" "$idx"   # -p: git needs the index's time to notice edits made right after it was written
+  else GIT_INDEX_FILE=$idx git read-tree HEAD; fi
   # core.safecrlf=false only silences the "LF will be replaced by CRLF" warning per file (Windows,
   # core.autocrlf=true); it doesn't change what gets snapshotted. Don't touch core.autocrlf here.
-  if $untracked; then GIT_INDEX_FILE=$idx git -c core.safecrlf=false add -A
-  else GIT_INDEX_FILE=$idx git -c core.safecrlf=false add -u; fi
-  local tree; tree=$(GIT_INDEX_FILE=$idx git write-tree); rm -f "$idx"
+  if $untracked; then how=(-A); [[ "$(git config --bool core.sparseCheckout)" != true ]] || how=(-A --sparse); fi
+  # Checked by hand: set -e is off in $( ), and half a snapshot must not be sent.
+  local tree
+  { GIT_INDEX_FILE=$idx git -c core.safecrlf=false add "${how[@]}" && tree=$(GIT_INDEX_FILE=$idx git write-tree); } \
+    || { rm -f "$idx"; die "could not read the working tree (see git's message above); nothing was sent"; }
+  rm -f "$idx"
   if [[ "$tree" == "$(git rev-parse 'HEAD^{tree}')" ]]; then git rev-parse HEAD
   else git commit-tree "$tree" -p HEAD -m "agent-pool snapshot of local working tree"; fi
 }
@@ -146,7 +152,7 @@ cmd_start() {
 
   [[ -z "$base_job" ]] || local_state=false   # the worker starts from that job's pushed branch
   if $local_state; then
-    local ut; ut=$(git ls-files --others --exclude-standard | head -20)
+    local ut; ut=$(git ls-files --others --exclude-standard | sed -n 1,20p)   # not head: with many files, git would die of a closed pipe
     if [[ -n "$ut" ]] && ! $untracked; then
       echo "ap: note: untracked files are NOT sent (they would end up on the pushed branch)." >&2
       echo "ap:       add them with 'git add', or pass --include-untracked:" >&2
@@ -389,7 +395,7 @@ cmd_fetch() {
   local id=${1:?usage: ap fetch JOB_ID}
   git fetch -q origin "agent/$id:refs/remotes/origin/agent/$id"
   echo "fetched origin/agent/$id"
-  git --no-pager log --oneline "HEAD..origin/agent/$id" | head -20
+  git --no-pager log --oneline -n 20 "HEAD..origin/agent/$id"
   git --no-pager diff --stat "HEAD...origin/agent/$id" | tail -15
 }
 
@@ -408,6 +414,11 @@ ap - send work to agent-pool workers (run inside a git repo)
       tracked files (untracked only with --include-untracked) unless --no-local, which makes
       the worker clone BRANCH from GitHub.
       Prints the job id.
+  ap start --local [--profile small|medium|large | --cpus N --mem GB] [--model M] [--effort E] [--timeout SECS]
+           [--setup-file FILE] [--brief-file FILE] [--include-untracked] [--run CMD] --desc TEXT
+      The same in a sandbox on this computer (Claude only; docs/LOCAL.md). Its id starts with l-; wait, result, logs,
+      fetch, followup, stop, status and delete take it like any other. The branch arrives as sandbox/agent/ID, not on GitHub.
+  ap local [status] | setup [--storage DIR] | login | list | set KEY VALUE   sandboxes on this computer: check, set up
   ap wait ID [--timeout SECS]     wait, then print the result (exit 0 = done, 124 = still running)
   ap result ID [--run N|--all] | status ID | logs ID [--tail N] [--follow]
   ap fetch ID                     git fetch the worker's branch origin/agent/ID and show a summary
@@ -451,7 +462,25 @@ Env: AGENT_POOL_SSH (ssh host alias, default agent-pool)
 EOF
 }
 
+# Jobs on this computer (ap start --local, docs/LOCAL.md): next to a checkout's ap, or where install-claude.sh puts it.
+load_local() {
+  local d; d="$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")/local"
+  [[ -f "$d/ap-local.sh" ]] || d="${XDG_DATA_HOME:-$HOME/.local/share}/agent-pool/local"
+  [[ -f "$d/ap-local.sh" ]] || die "local sandboxes are not installed; rerun client/install-claude.sh from your agent-pool checkout"
+  # shellcheck source=client/local/ap-local.sh
+  source "$d/ap-local.sh"
+}
+has_local_flag() { local a; for a in "$@"; do [[ "$a" != --local ]] || return 0; done; return 1; }
+local_jobs() { compgen -G "${AGENT_POOL_LOCAL_DIR:-$HOME/.agent-pool}/local/l-*/meta" >/dev/null; }
+
 c=${1:-help}; shift || true
+if [[ "${1:-}" == l-* ]]; then load_local; l_job_cmd "$c" "$@"; exit; fi
+case $c in
+  local)    load_local; l_cmd "$@"; exit;;
+  start)    if has_local_flag "$@"; then load_local; l_start "$@"; exit; fi;;
+  list)     # In a subshell: trouble with sbx must not hide the server's jobs. Not mixed into --json.
+            if local_jobs && [[ " $* " != *" --json "* ]]; then ( load_local; l_list quiet; echo ) || true; fi;;
+esac
 case $c in
   start)    cmd_start "$@";;
   fetch)    cmd_fetch "$@";;

@@ -4,11 +4,11 @@
 #
 # TEST_ONLY="61" (or "10,29 61" — commas and/or spaces) runs only the listed sections; the common
 # setup below still runs, and the end prints the totals plus how many sections were skipped.
-# A section is the block under its `echo "N. title"` line (1..63, 99). Without TEST_ONLY nothing
+# A section is the block under its `echo "N. title"` line (1..64, 99). Without TEST_ONLY nothing
 # changes: same checks, same count. The helpers sections share (gate, jqq, ...) are defined in the
 # setup, so they are always there; but a section may rely on state an earlier one created (jobs,
 # config snapshots, shell variables) — list those sections together, e.g. TEST_ONLY="1,3".
-# Verified to run alone: 5, 12, 23, 29, 40, 54, 61 (Vibe), 63. Section 55 needs 54 (it reads $DC set
+# Verified to run alone: 5, 12, 23, 29, 40, 54, 61 (Vibe), 63, 64. Section 55 needs 54 (it reads $DC set
 # there): run them as TEST_ONLY="54,55"; section 56 aborts alone (it needs earlier state). A section
 # that dies under TEST_ONLY says so on stderr and names the likely cause. See CONTRIBUTING.md, "Running the tests".
 set -euo pipefail
@@ -4719,6 +4719,227 @@ for v in recorded missing; do
   ap chain stop "$cid" >/dev/null 2>&1 || true; ap chain delete "$cid" >/dev/null
 done
 cp "$T/config.before-63" "$AGENT_POOL_CONFIG"
+
+echo "64. ap start --local: jobs in sandboxes on this computer"
+export AGENT_POOL_LOCAL_DIR="$T/local home" AGENT_POOL_LOCAL_POLL=0.3
+L="$AGENT_POOL_LOCAL_DIR/local"; lget() { sed -n "s/^$2=//p" "$L/$1/meta"; }
+LP="$T/projL"; git init -q -b main "$LP"; cd "$LP"; echo base > README.md; git add -A; git commit -qm base
+git remote add origin https://github.com/test/projl.git; git init -q --bare "$FAKE_REMOTES/test/projl.git"; git push -q origin main 2>/dev/null
+echo "local edit" >> README.md; echo x > local-only.txt
+lerr() { "$@" 2>&1 >/dev/null </dev/null || true; }
+nboxes() { find "$FAKE_SBX_DIR" -maxdepth 1 -name 'ap-l-*' | wc -l; }
+check "no login yet: says how to log in" grep -q "ap local login" <<<"$(echo x | ap start --local --desc d 2>&1)"
+mkdir -p "$AGENT_POOL_LOCAL_DIR"; echo "CLAUDE_CODE_OAUTH_TOKEN=localtok" > "$AGENT_POOL_LOCAL_DIR/claude.env"
+check "refuses while sandboxes can use the ssh keys" grep -q "ap local setup" <<<"$(echo x | ap start --local --desc d 2>&1)"
+check "ap local setup turns that off" grep -q "ssh keys of this computer: not available" <<<"$(ap local setup)"
+check "ap local set" is "$(ap local set MEM_GB 1)" "MEM_GB=1"
+nope "ap local set refuses other values" ap local set MAX_JOBS 0
+idx=$(git rev-parse :README.md); st0=$(git status --porcelain)
+idl=$(printf 'do it: 100%% & "quotes" $HOME\n' | ap start --local --desc "local work" --model opus --effort high --include-untracked 2>"$T/l.err")
+check "id of a local job" matches "$idl" '^l-[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$'
+check "start prints size, model and limit" grep -q "local sandbox (2 cpu / 1 GB) | opus/high | limit 3h | running" "$T/l.err"
+out=$(ap wait "$idl" --timeout 60); rc=$?
+check "wait: done, with the result" bash -c '[[ $1 == 0 && "$2" == *": done | local"* && "$2" == *"did the thing"* ]]' _ "$rc" "$out"
+check "uncommitted and untracked files were sent" grep -q "saw-untracked=yes, saw-edit=yes" <<<"$out"
+check "the login reached the agent, and no file in the sandbox" bash -c "grep -q 'oauth=localtok' '$FAKE_SBX_DIR/ap-$idl/home/agent/claude-args.log' && ! grep -rl localtok '$FAKE_SBX_DIR/ap-$idl/home/agent' | grep -v claude-args.log"
+check "instructions: filled in, no push" bash -c "f='$FAKE_SBX_DIR/ap-$idl/home/agent/system-prompt.txt'; grep -q 'agent/$idl' \"\$f\" && grep -q 'Do NOT push' \"\$f\" && ! grep -q '{{' \"\$f\""
+check "the branch is in the repository" bash -c "git cat-file -e 'sandbox/agent/$idl:work.txt'"
+nope "nothing went to GitHub" git ls-remote --exit-code origin "refs/heads/agent/*"
+check "checkout, index and branches untouched" is "$(git rev-parse :README.md) $(git status --porcelain) $(git branch | tr -d ' *\n')" "$idx $st0 main"
+check "sandbox stopped after the run" is "$(cat "$FAKE_SBX_DIR/ap-$idl/state")" stopped
+check "no folder of this computer is shared" is "$(cat "$FAKE_SBX_DIR/ap-$idl/create-args")" "--name ap-$idl --cpus 2 --memory 1g --skills off --no-progress claude"
+check "it was started detached (sbx stops others after a while)" test -e "$FAKE_SBX_DIR/ap-$idl/detached"
+check "logs" grep -q "\[Bash\] make test" <<<"$(ap logs "$idl")"
+check "result shows usage" grep -q "turns" <<<"$(ap result "$idl")"
+check "ap list shows local jobs first" bash -c "ap list 2>/dev/null | head -2 | grep -q '$idl .*local work'"
+check "ap fetch" grep -q "fetched sandbox/agent/$idl" <<<"$(ap fetch "$idl")"
+echo "second round" | ap followup "$idl" >/dev/null; out=$(ap wait "$idl" --timeout 60)
+check "followup continues the conversation" bash -c '[[ "$1" == *"runs 2"* && "$1" == *"resume=sess-"* && "$1" == *"prompt=second round"* ]]' _ "$out"
+check "an older run's result" grep -q "prompt=do it" <<<"$(ap result "$idl" --run 1)"
+echo "third" | ap followup "$idl" --fresh >/dev/null; out=$(ap wait "$idl" --timeout 60)
+check "followup --fresh starts a new conversation" grep -q "resume=none" <<<"$out"
+echo "FAIL now" | ap followup "$idl" >/dev/null; rc=0; ap wait "$idl" --timeout 60 >/dev/null || rc=$?
+check "a failing agent: failed, exit 1" is "$rc $(lget "$idl" STATE)" "1 failed"
+echo "NORESULT NOEVENT" | ap followup "$idl" >/dev/null; out=$(ap wait "$idl" --timeout 60) || true
+check "no result event: failed, and no result of an earlier run is shown" bash -c '[[ "$1" == *": failed"* && "$1" == *"no result.md from run 5"* ]]' _ "$out"
+ap followup "$idl" --timeout 1 --run 'sleep 20' >/dev/null; ap wait "$idl" --timeout 60 >/dev/null || true
+check "run limit" is "$(lget "$idl" STATE)" timed_out
+ap followup "$idl" --run 'git rev-parse --abbrev-ref HEAD; exit 3' >/dev/null; out=$(ap wait "$idl" --timeout 60) || true
+check "script run" bash -c '[[ "$1" == *": failed"* && "$1" == *"agent/$2"* && "$1" == *"Exit code: 3"* ]]' _ "$out" "$idl"
+ap followup "$idl" --run 'echo partial > p.txt; git add p.txt; git commit -qm partial; echo $$ > ~/pid; exec sleep 300' >/dev/null
+for _ in $(seq 40); do [[ -s "$FAKE_SBX_DIR/ap-$idl/home/agent/pid" ]] && break; sleep 0.25; done
+rc=0; ap wait "$idl" --timeout 1 >/dev/null || rc=$?
+check "wait --timeout: exit 124 while it runs" is "$rc" 124
+check "one at a time: a second start is refused" grep -q "limit 1" <<<"$(lerr ap start --local --desc d --run true)"
+check "a followup while it runs is refused" grep -q "still running" <<<"$(lerr ap followup "$idl" --run true)"
+check "stop" grep -q "stopped $idl" <<<"$(ap stop "$idl")"
+check "stop keeps the commits" git cat-file -e "sandbox/agent/$idl:p.txt"
+nope "stop ends the running command" kill -0 "$(cat "$FAKE_SBX_DIR/ap-$idl/home/agent/pid")" 2>/dev/null
+# --- the PC restarted: the runner is gone, nothing recorded ---
+ap followup "$idl" --run 'sleep 300' >/dev/null
+rp=$(cat "$FAKE_SBX_DIR/ap-$idl/home/agent/job/runs/9/pid"); pkill -KILL -s "$rp" 2>/dev/null || kill -KILL "$rp"
+ap wait "$idl" --timeout 30 >/dev/null || true
+check "interrupted run: stopped, says how to go on" bash -c '[[ "$1" == stopped && "$2" == *interrupted*followup* ]]' _ "$(lget "$idl" STATE)" "$(lget "$idl" REASON)"
+# --- refused options, failed start ---
+n=$(nboxes)
+for o in "--after j-1" "--until true" "--harness codex" "--mem 0" "--timeout 0" "--effort huge" "--model a;b"; do
+  read -r k v <<<"$o"; nope "refused: $o" bash -c 'echo x | ap start --local --desc d "$1" "$2" >/dev/null 2>&1' _ "$k" "$v"
+done
+nope "an empty brief is refused" bash -c 'echo " " | ap start --local --desc d 2>/dev/null'
+FAKE_SBX_EXEC_FAIL=bootstrap.sh; export FAKE_SBX_EXEC_FAIL
+nope "a start that fails in the sandbox" bash -c 'echo x | ap start --local --desc d 2>/dev/null'
+unset FAKE_SBX_EXEC_FAIL
+check "failed starts leave nothing behind" is "$(nboxes) $(find "$L" -mindepth 1 -maxdepth 1 | wc -l) $(git for-each-ref refs/agent-pool | wc -l)" "$n 1 1"
+# --- commits that could not be brought over ---
+FAKE_SBX_EXEC_FAIL="run.sh bundle"; export FAKE_SBX_EXEC_FAIL
+ap followup "$idl" --run 'echo late > late.txt; git add late.txt; git commit -qm late' >/dev/null; sleep 1
+ap result "$idl" >/dev/null 2>&1 || true
+check "branch not reachable: the job is not called done" is "$(lget "$idl" STATE)" running
+nope "and delete refuses" ap delete "$idl" 2>/dev/null
+unset FAKE_SBX_EXEC_FAIL
+ap wait "$idl" --timeout 30 >/dev/null || true
+check "the next look brings it over" git cat-file -e "sandbox/agent/$idl:late.txt"
+# --- the sandbox isn't visible for a moment (another storage folder) ---
+lrun() { ap followup "$idl" "$@" >/dev/null && { ap wait "$idl" --timeout 60 || true; }; }
+ap followup "$idl" --run 'echo v > vis.txt; git add vis.txt; git commit -qm vis' >/dev/null
+for _ in $(seq 60); do git -C "$FAKE_SBX_DIR/ap-$idl/home/agent/workspace/repo" cat-file -e HEAD:vis.txt 2>/dev/null && break; sleep 0.25; done; sleep 1
+mv "$FAKE_SBX_DIR/ap-$idl" "$T/hidden"
+check "sandbox not visible: says so, the job stays open" grep -q "another storage folder" <<<"$(lerr ap result "$idl")"
+check "  (state)" is "$(lget "$idl" STATE)" running
+nope "  delete refuses" ap delete "$idl" 2>/dev/null
+mv "$T/hidden" "$FAKE_SBX_DIR/ap-$idl"; ap wait "$idl" --timeout 30 >/dev/null || true
+check "  visible again: its commit arrives" git cat-file -e "sandbox/agent/$idl:vis.txt"
+check "a service with another storage folder is refused" grep -q "another storage folder" <<<"$(SANDBOXES_STORAGE_ROOT=/a/b FAKE_SBX_LOGS='/c/d/daemon.log' lerr ap start --local --desc d --run true)"
+# --- the record is written before the launch, so a killed ap loses no run ---
+lrun --run "cp '$L/$idl/meta' ~/meta-seen" >/dev/null; r=$(lget "$idl" RUNS)
+check "a followup is on record before it runs" bash -c "grep -qx 'RUNS=$r' '$FAKE_SBX_DIR/ap-$idl/home/agent/meta-seen' && grep -qx STATE=running '$FAKE_SBX_DIR/ap-$idl/home/agent/meta-seen'"
+# --- two waits and a followup at once: nobody stops the other's run ---
+export FAKE_SBX_STOP_DELAY=2
+ap followup "$idl" --run 'sleep 1' >/dev/null
+ap wait "$idl" --timeout 60 >/dev/null & w1=$!; ap wait "$idl" --timeout 60 >/dev/null & w2=$!
+wait -n "$w1" "$w2" || true; ap followup "$idl" --run 'sleep 3; echo survived' >/dev/null
+check "a late stop doesn't reach the next run" grep -q "survived" <<<"$(ap wait "$idl" --timeout 60)"
+wait "$w1" "$w2" || true; unset FAKE_SBX_STOP_DELAY
+echo "999999999 1" > "$L/$idl/.lock"
+check "the lock of a dead ap is taken over" grep -q "after-lock" <<<"$(lrun --run 'echo after-lock')"
+# many processes at once; about half of them die with the lock, the others give it back (moved aside here)
+cat > "$T/lock1.sh" <<'EOF'
+source "$1/client/local/ap-local.sh"
+until l_take "$2/k"; do sleep 0.02; done
+mkdir "$2/in" 2>/dev/null || echo twice >> "$2/bad"
+echo x >> "$2/n"; rmdir "$2/in"
+(( RANDOM % 2 )) || mv "$2/k" "$2/old.$$"
+EOF
+mkdir "$T/lk"; pids=()
+for _ in 1 2 3 4 5 6; do ( for _ in $(seq 15); do bash "$T/lock1.sh" "$ROOT" "$T/lk"; done ) & pids+=("$!"); done; wait "${pids[@]}"
+check "the lock never has two owners, also when owners die with it" is "$(wc -l < "$T/lk/n") $(cat "$T/lk/bad" 2>/dev/null)" "90 "
+# --- what the sandbox sends back is not trusted ---
+lrun --run 'git tag v9; echo t > t.txt; git add t.txt; git commit -qm t; sed -i "s/bundle create -q - /bundle create -q - --tags /" ~/job/run.sh' >/dev/null
+check "its commits arrive" git cat-file -e "sandbox/agent/$idl:t.txt"
+check "its tags don't" is "$(git tag)" ""
+out=$(lrun --run 'printf "\033]0;evil\007A\302\233B \303\274\n"')
+check "terminal escapes are removed, umlauts stay" bash -c '[[ "$1" == *"]0;evilAB ü"* && "$1" != *$'"'"'\e'"'"'* ]]' _ "$out"
+# --- one failing sbx call ---
+once() { local f=$1; shift; FAKE_SBX_EXEC_FAIL="$f" ap "$@" >/dev/null 2>&1 || true; }
+ap followup "$idl" --run 'git checkout -q --detach; echo h > h.txt; git add h.txt; git commit -qm h; echo rep > ~/job/result.md' >/dev/null; sleep 1
+once "run.sh summary" result "$idl"
+check "the summary fails once: the job stays open" is "$(lget "$idl" STATE)" running
+once "result.md" result "$idl"
+check "the result fails once: the job stays open" is "$(lget "$idl" STATE)" running
+check "delete of a running job looks at what the run left" grep -q "another branch" <<<"$(lerr ap delete "$idl")"
+lrun --run "git checkout -q -B agent/$idl" >/dev/null
+sed -i 's/put state running;;$/put state running; [[ ! -e ~\/lose ]] || exit 1;;/' "$FAKE_SBX_DIR/ap-$idl/home/agent/job/run.sh"
+touch "$FAKE_SBX_DIR/ap-$idl/home/agent/lose"
+check "the answer to the launch is lost: followup goes on" grep -qE "\| (running|done)$" <<<"$(ap followup "$idl" --run 'echo l > l.txt; git add l.txt; git commit -qm l' 2>/dev/null)"
+rm "$FAKE_SBX_DIR/ap-$idl/home/agent/lose"; ap wait "$idl" --timeout 30 >/dev/null || true
+check "  and its commit arrives" git cat-file -e "sandbox/agent/$idl:l.txt"
+out=$(lrun --run 'rm -f ~/job/run.sh; echo alone')
+check "run.sh deleted by the agent: still collected" grep -q "alone" <<<"$out"
+# --- commits elsewhere ---
+out=$(lrun --run "git checkout -q -b fix; echo o > o.txt; git add o.txt; git commit -qm o")
+check "commits on another branch: a warning" grep -q "1 commit(s) are on another branch" <<<"$out"
+check "  and delete refuses" grep -q "another branch" <<<"$(lerr ap delete "$idl")"
+out=$(lrun --run "git checkout -q agent/$idl; git merge -q fix; git branch -q -D fix")
+nope "  merged: no warning" grep -q "another branch" <<<"$out"
+out=$(lrun --run "git branch -m renamed; echo o2 > o2.txt; git add o2.txt; git commit -qm o2")
+check "a renamed branch: a warning" grep -q "another branch" <<<"$out"
+lrun --run "git branch -m agent/$idl" >/dev/null
+# --- ap stop keeps the conversation and an early result ---
+echo "SLEEP=60 long" | ap followup "$idl" --fresh >/dev/null; r=$(lget "$idl" RUNS)
+for _ in $(seq 40); do grep -q assistant "$FAKE_SBX_DIR/ap-$idl/home/agent/job/runs/$r/log.jsonl" 2>/dev/null && break; sleep 0.25; done
+echo "early notes" > "$FAKE_SBX_DIR/ap-$idl/home/agent/job/result.md"
+sid=$(jq -r 'select(.session_id) | .session_id' "$FAKE_SBX_DIR/ap-$idl/home/agent/job/runs/$r/log.jsonl" | head -1)
+ap stop "$idl" >/dev/null
+check "stop keeps an early result.md" grep -q "early notes" <<<"$(ap result "$idl")"
+echo "go on" | ap followup "$idl" >/dev/null
+check "and the followup continues that conversation" grep -q "resume=$sid" <<<"$(ap wait "$idl" --timeout 60)"
+lrun --run 'kill -9 $$' >/dev/null
+check "a killed run is not called a timeout" is "$(lget "$idl" STATE) $(lget "$idl" REASON | cut -d, -f1)" "failed killed"
+# --- ap killed during a start ---
+( exit 0 ) & dead=$!; wait "$dead"
+sed -i "s/^STATE=.*/STATE=starting/; s/^STARTER=.*/STARTER=$dead/; s/^RUNS=.*/RUNS=1/" "$L/$idl/meta"; cp "$L/$idl/meta" "$T/meta64"
+mv "$FAKE_SBX_DIR/ap-$idl/home/agent/job/runs/1" "$T/run1"
+ap result "$idl" >/dev/null
+check "a start that was killed: failed" is "$(lget "$idl" STATE) $(lget "$idl" REASON)" "failed its start was interrupted"
+cp "$T/meta64" "$L/$idl/meta"; mv "$T/run1" "$FAKE_SBX_DIR/ap-$idl/home/agent/job/runs/1"; ap result "$idl" >/dev/null
+check "killed after the agent was started: its run counts" is "$(lget "$idl" STATE)" "done"
+# --- the server's list ---
+check "ap list --json stays JSON" jq -e . <<<"$(ap list --json 2>/dev/null)"
+check "ap list works without sbx" grep -q "^ID " <<<"$(AGENT_POOL_SBX=/nonexistent ap list 2>/dev/null)"
+# --- GitHub secret, storage ---
+echo ghsecret | sbx secret set github
+check "a GitHub secret in sbx is refused" grep -q "push to GitHub as you" <<<"$(lerr ap start --local --desc d --run true)"
+ap local set ALLOW_GITHUB yes >/dev/null
+sbx secret rm github; ap local set ALLOW_GITHUB no >/dev/null
+nope "storage can't change while there are jobs" ap local setup --storage "$T/st1" 2>/dev/null
+ap delete "$idl" --remote-branch >/dev/null
+check "delete removes sandbox, record and refs" is "$(nboxes) $(find "$L" -mindepth 1 | wc -l) $(git for-each-ref refs/agent-pool refs/remotes/sandbox | wc -l)" "0 0 0"
+check "an unknown local id" grep -q "no such local job" <<<"$(lerr ap wait l-20260101-000000-abcd)"
+nope "an id that is a path" ap delete "l-../../x" 2>/dev/null
+# --- the agent replaces the repository ---
+idg=$(ap start --local --desc "gone" --run 'cd /; rm -rf ~/workspace/repo; sleep 0.2' 2>/dev/null); ap wait "$idg" --timeout 40 >/dev/null || true
+check "repository gone: the job ends as failed, not stuck" bash -c '[[ "$1" == failed && "$2" == *missing* ]]' _ "$(lget "$idg" STATE)" "$(lget "$idg" REASON)"
+nope "  and delete needs --force" ap delete "$idg" 2>/dev/null
+ap delete "$idg" --force >/dev/null
+# --- a start killed before its sandbox was made; another process has its pid now ---
+mkdir "$L/l-20260101-000000-0001"; printf 'STATE=starting\nSTARTER=%s 1\nRUNS=1\nGITDIR=%s\n' $$ "$LP/.git" > "$L/l-20260101-000000-0001/meta"
+check "a reused pid doesn't keep a dead start alive, and delete needs no --force" grep -q "^deleted" <<<"$(ap delete l-20260101-000000-0001)"
+# --- a snapshot is what is in the files now ---
+printf AAA > same.txt; git add same.txt; git commit -qm same; printf BBB > same.txt; sleep 1.1
+ids=$(ap start --local --desc "same size" --run 'cat same.txt' 2>/dev/null)
+check "an edit of the same size right after a commit is sent" grep -q "^BBB" <<<"$(ap wait "$ids" --timeout 40)"
+ap delete "$ids" >/dev/null; printf BBBB > same.txt; git init -q nested
+check "files that can't be read: nothing is started" grep -q "could not read the working tree" <<<"$(lerr ap start --local --desc d --include-untracked --run true)"
+check "  the same on the server" bash -c 'echo x | ap start --profile small --include-untracked --desc d 2>&1 | grep -q "could not read the working tree"'
+rm -rf nested; git checkout -q same.txt
+# --- worktree removed after the run; shallow clone ---
+git worktree add -q "$T/wt" -b wt; idw=$(cd "$T/wt" && ap start --local --desc wt --run 'echo w > w.txt; git add w.txt; git commit -qm w' 2>/dev/null)
+git worktree remove --force "$T/wt"; ap wait "$idw" --timeout 40 >/dev/null || true
+check "a job from a worktree that is gone: its branch arrives" git cat-file -e "sandbox/agent/$idw:w.txt"
+ap delete "$idw" --remote-branch >/dev/null; git branch -q -D wt
+check "  and its refs are removed" is "$(git for-each-ref refs/agent-pool refs/remotes/sandbox | wc -l)" 0
+git clone -q --depth 1 "file://$LP" "$T/shallow"
+check "a shallow clone is refused with the way out" bash -c "cd '$T/shallow' && ap start --local --desc d --run true 2>&1 | grep -q unshallow"
+# --- staged new files and many untracked ones ---
+echo s > staged.txt; git add staged.txt; mkdir many; ( cd many; for i in $(seq 4000); do : > "a-rather-long-file-name-$i"; done )
+idm=$(ap start --local --desc "many" --run 'cat staged.txt; ls many 2>/dev/null | wc -l' 2>"$T/l.err") || idm=none
+out=$(ap wait "$idm" --timeout 60 2>&1) || true; rm -rf many; git rm -q --cached staged.txt; rm staged.txt
+check "a staged new file is sent; 4000 untracked ones don't break the start" bash -c '[[ "$1" == *$'"'"'\ns\n0\n'"'"'* ]]' _ "$out"
+ap delete "$idm" >/dev/null || true
+( cd "$T" && ap local setup --storage ./st2 >/dev/null )
+check "a relative storage folder is stored as an absolute one" is "$(sed -n 's/^STORAGE=//p' "$AGENT_POOL_LOCAL_DIR/local.conf")" "$T/st2"
+# --- a repository without GitHub ---
+git remote remove origin
+idn=$(ap start --local --desc "no remote" --run 'git remote | wc -l' 2>/dev/null); out=$(ap wait "$idn" --timeout 60)
+check "works without a GitHub remote" bash -c '[[ "$1" == *": done"* && "$1" == *"branch: no commits"* ]]' _ "$out"
+ap delete "$idn" >/dev/null
+# --- installed copy (not next to a checkout) ---
+FH2="$T/fakehome2"; mkdir -p "$FH2/.local/bin" "$T/projY"; git init -q "$T/projY"
+HOME="$FH2" PATH="$FH2/.local/bin:$PATH" "$ROOT/client/install-claude.sh" --project "$T/projY" >/dev/null
+idi=$(HOME="$FH2" "$FH2/.local/bin/ap" start --local --desc installed --run 'echo hi' 2>"$T/l.err") || cat "$T/l.err"
+check "installed ap: --local works" grep -q ": done" <<<"$(HOME="$FH2" "$FH2/.local/bin/ap" wait "$idi" --timeout 60)"
+HOME="$FH2" "$FH2/.local/bin/ap" delete "$idi" >/dev/null
+unset AGENT_POOL_LOCAL_DIR AGENT_POOL_LOCAL_POLL; cd "$T/proj"
 
 echo "99. test cleanup only kills this run's runners"
 ( exec -a "agentctl _run j-20260101-000000-dead" sleep 300 ) & decoy=$!

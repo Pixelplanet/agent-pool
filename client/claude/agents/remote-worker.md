@@ -36,6 +36,10 @@ If the pool is busy, prefer the smallest profile that will realistically work; j
 `ap capacity` lists the profiles the server actually offers. Full guide: `docs/AGENTS.md` in the agent-pool repo.
 
 ## 3. Start
+(If the caller asked for a **local sandbox**: `ap start --local --desc "…" --brief-file FILE [--cpus N --mem GB]`, without
+`--profile` names of the server, `--harness` or `--after`. Wait, result, logs, followup and fetch work the same; the branch is
+`sandbox/agent/<id>` and is not on GitHub. Never switch between local and server on your own.)
+
 From the repository root:
 ```
 ap start --profile <p> --desc "Add usage-limit hold parsing to the Codex harness" --brief-file /tmp/ap-brief-<topic>.md

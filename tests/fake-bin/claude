@@ -39,7 +39,7 @@ if [[ $prompt =~ BIGFILE=([0-9]+) ]]; then head -c "$((BASH_REMATCH[1] * 1048576
 if [[ $prompt == *NOVERIFY* ]]; then git add -A && git commit -qm "fake work" --no-verify && git push -q -u origin "$branch" || exit 1
   echo '{"type":"result","subtype":"success","is_error":false,"num_turns":1,"usage":{}}'; exit 0; fi
 git add -A && git commit -qm "fake work"
-git push -q -u origin "$branch"
+[[ "$(git remote get-url --push origin 2>/dev/null || echo disabled)" == disabled* ]] || git push -q -u origin "$branch"   # local sandboxes don't push
 if [[ $prompt != *NORESULT* ]]; then
   {
     echo "## Summary"
