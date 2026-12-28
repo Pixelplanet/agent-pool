@@ -6,7 +6,32 @@ microVM with full permissions inside and no approval prompts. Your local Claude 
 agent running on the server, hand them self-contained tasks (a build, a review, a fix); a queue and a
 shared CPU/RAM budget decide when each starts, and the result comes back as a git branch.
 It is a small set of bash and jq scripts, a few systemd units and an optional read-only dashboard: no
-service of its own to host, no database.
+service of its own to host, no database. Without a server, `ap start --local` runs single jobs in a sandbox
+[on your own computer](docs/LOCAL.md).
+
+## What it looks like, and why
+You ask your agent for something. It writes a brief and hands the work off:
+```bash
+ap start --profile medium --desc "Add retry with backoff to the upload client" --brief-file brief.md
+# j-20260101-120000-ab12 | medium 4 cpu / 8 GB | sonnet | limit 3h | running
+ap wait j-20260101-120000-ab12        # done: a summary, what was verified, and a branch to review
+```
+Behind that, agent-pool creates a VM, copies in the repository with your uncommitted changes, starts a worker agent with full
+permissions and clear rules, and brings back a branch and a short report. For bigger work, the agent describes several steps in one file,
+and the server runs them in order by itself:
+
+```
+ap flow start flow.yaml
+  build ──► review by a fresh agent ──► findings? ── yes ──► fix, in the build's VM
+                                                  └─ no ───► skipped
+```
+
+- **No approval prompts:** the VM is the boundary, not a prompt. The agent can do what it needs in there, away from your files and keys.
+- **No babysitting:** nobody relays results between steps, waiting uses no tokens, and your computer can be off.
+- **Several jobs at once:** each has its own VM and branch; the rest queue until there is room.
+- **A second pair of eyes:** in a flow, a reviewer that didn't write the code checks it before you do.
+
+**[See a complete example](docs/EXAMPLE.md)**: every file the agent writes, every command that runs, and what comes back.
 
 ## Requirements and what runs where
 - **A Linux server** (developed and tested on Ubuntu 24.04 and later; `sbx` sets the real requirements) with KVM
@@ -451,6 +476,7 @@ These were confirmed on Ubuntu 26.04 with sbx 0.54.1:
 For new installs, `tests/smoke.sh` checks all of this end to end.
 
 ## Documentation
+- [docs/EXAMPLE.md](docs/EXAMPLE.md): one job and one flow from start to end, with every command
 - [docs/AGENTS.md](docs/AGENTS.md): the guide agents read (commands, profiles, models and harnesses, runbooks)
 - [docs/FLOWS.md](docs/FLOWS.md): flows (build -> review -> fix) and templates
 - [docs/LOCAL.md](docs/LOCAL.md): sandboxes on your own computer (`ap start --local`)
