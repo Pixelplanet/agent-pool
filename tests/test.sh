@@ -5097,6 +5097,7 @@ ida=$(ap start --local --harness agy --desc t --run true 2>/dev/null); ap wait "
 check "agy: AGY_KIT may be a reference in one's own Docker Hub repository" bash -c '[[ "$1" == *"--kit $2 "* ]]' _ "$(made "$ida")" "$ref"
 ap delete "$ida" >/dev/null; ap local set AGY_KIT '' >/dev/null
 # the login itself (a terminal is needed)
+if command -v script >/dev/null; then
 alogin() { { script -qec "ap local login agy" /dev/null </dev/null 2>&1 || true; } | tr -d '\r'; }
 out=$(FAKE_AGY_LOGIN=store FAKE_AGY_LOGIN_RC=1 alogin); check "local login agy: one was stored before and sbx run fails: says so" bash -c '[[ "$1" == *"sbx run failed (1)"*unchanged* ]] && ! grep -qx "agy login stored" <<<"$1"' _ "$out"
 check "  the builder is stopped" is "$(bstate)" stopped
@@ -5104,6 +5105,7 @@ out=$(alogin); check "  there before and the run ends well: ap can't tell whethe
 sbx secret rm antigravity
 out=$(FAKE_AGY_LOGIN_RC=3 alogin); check "  nothing stored: an error" grep -q "no agy login was stored (sbx run ended with 3)" <<<"$out"
 out=$(FAKE_AGY_LOGIN=store alogin); check "  stored now: says so" grep -q "agy login stored" <<<"$out"
+else echo "  SKIPPED: 5 checks of ap local login agy (no `script` command here to give it a terminal)"; fi
 echo k | sbx secret set antigravity
 rm -rf "$FAKE_SBX_DIR/sbx-kit-builder"
 sbx secret rm mistral; sbx secret rm antigravity
