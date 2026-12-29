@@ -2709,8 +2709,41 @@ findings() {
 }
 
 # Tiny condition language: TERM (and|or TERM)*, TERM = OPERAND OP OPERAND,
-# OPERAND = findings(REF) | findings_high|medium|low(REF) | status(REF) | integer | word,
+# OPERAND = findings(REF) | findings_high|medium|low(REF) | status(REF) | exit(REF) | integer | word,
 # OP = == != > < >= <=. "and" binds tighter than "or". No shell is involved.
+COND_TERM_RE='^[[:space:]]*([^[:space:]=!<>]+)[[:space:]]*(==|!=|>=|<=|>|<)[[:space:]]*([^[:space:]=!<>]+)[[:space:]]*$'
+COND_GRAMMAR='TERM (and|or TERM)*, where TERM is OPERAND ==|!=|>|<|>=|<= OPERAND, and OPERAND is findings(REF), findings_high|medium|low(REF), status(REF), exit(REF), a number or a word; no brackets, no arithmetic'
+
+# What is wrong with a condition, as far as it shows before the steps have run; nothing if it is fine.
+# cond_why EXPR REF_CHECK: REF_CHECK is a command that succeeds for a reference that can be used.
+cond_why() {
+  local e=" $1 " ref_ok=$2 t op l r why
+  e=${e// or /$'\x1e'}; e=${e// and /$'\x1e'}
+  local -a terms; IFS=$'\x1e' read -r -d '' -a terms <<<"$e" || true
+  for t in "${terms[@]}"; do
+    [[ "$t" =~ $COND_TERM_RE ]] || {
+      t=$(sed 's/^[[:space:]]*//; s/[[:space:]]*$//' <<<"$t")
+      if [[ -z "$t" ]]; then echo "a term is missing next to 'and' or 'or'"; else echo "can't read '$t'"; fi; return 0; }
+    l=${BASH_REMATCH[1]}; op=${BASH_REMATCH[2]}; r=${BASH_REMATCH[3]}
+    why=$(cond_operand_why "$l" "$op" "$ref_ok"); [[ -n "$why" ]] || why=$(cond_operand_why "$r" "$op" "$ref_ok")
+    [[ -z "$why" ]] || { echo "$why"; return 0; }
+  done
+}
+cond_operand_why() {   # OPERAND OP REF_CHECK
+  local o=$1 op=$2 f r
+  if [[ "$o" =~ ^(findings|findings_high|findings_medium|findings_low|status|exit)\(([^()[:space:]]+)\)$ ]]; then
+    f=${BASH_REMATCH[1]}; r=${BASH_REMATCH[2]}
+    "$3" "$r" || { echo "unknown reference '$r' in '$o'"; return 0; }
+    [[ "$f" != status || "$op" == "==" || "$op" == "!=" ]] || echo "'$op' needs numbers, $o is a word"
+  elif [[ "$o" =~ ^[0-9]+$ ]]; then :
+  elif [[ "$o" =~ ^[a-z_]+$ ]]; then [[ "$op" == "==" || "$op" == "!=" ]] || echo "'$op' needs numbers, '$o' is a word"
+  else echo "bad operand '$o'"; fi
+}
+check_if() {   # COMMAND COND: refuse a --if that could never be evaluated
+  local why; [[ -n "$2" ]] || return 0
+  why=$(cond_why "$2" valid_ref_token)
+  [[ -z "$why" ]] || die "$1: --if: $why. Grammar: $COND_GRAMMAR (REF: a job id, j-... or j-...#fN)"
+}
 cond_operand() {
   local o=$1 f r
   if [[ "$o" =~ ^(findings|findings_high|findings_medium|findings_low|status|exit)\(([^()[:space:]]+)\)$ ]]; then
@@ -2731,8 +2764,7 @@ cond_operand() {
 }
 cond_term() {
   local t=$1 a b
-  [[ "$t" =~ ^[[:space:]]*([^[:space:]=!\<\>]+)[[:space:]]*(==|!=|\>=|\<=|\>|\<)[[:space:]]*([^[:space:]=!\<\>]+)[[:space:]]*$ ]] \
-    || { echo "can't read '$t'"; return 2; }
+  [[ "$t" =~ $COND_TERM_RE ]] || { echo "can't read '$t'"; return 2; }
   local l=${BASH_REMATCH[1]} op=${BASH_REMATCH[2]} r=${BASH_REMATCH[3]}
   a=$(cond_operand "$l") || { echo "$a"; return 2; }
   b=$(cond_operand "$r") || { echo "$b"; return 2; }
@@ -3024,6 +3056,7 @@ cmd_start() {
   after=$(echo $after)   # normalise spaces
   [[ -z "$cond" || -n "$after" ]] || die "start: --if needs --after (it is checked when those jobs finish)"
   [[ ${#cond} -le 500 ]] || die "start: --if is too long"
+  check_if start "$cond"
   [[ -z "$chain" || "$chain" =~ ^c-[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$ ]] || die "start: bad --chain"
   [[ -z "$step" || "$step" =~ ^[a-z0-9_-]{1,40}$ ]] || die "start: bad --step"
   local g ga=(); read -ra ga <<<"${arts//,/ }"; arts="${ga[*]}"   # no word splitting: it would glob here
@@ -3394,6 +3427,7 @@ cmd_followup() {
   for r in $after; do valid_ref_token "$r" && [[ -f "$JOBS/${r%%#*}/meta.json" ]] || { rm -f "$tmp"; die "followup: --after: no such job '$r'"; }; done
   after=$(echo $after)
   [[ -z "$cond" || -n "$after" ]] || { rm -f "$tmp"; die "followup: --if needs --after"; }
+  ( check_if followup "$cond" ) || { rm -f "$tmp"; exit 2; }
   [[ -z "$step" || "$step" =~ ^[a-z0-9_-]{1,40}$ ]] || { rm -f "$tmp"; die "followup: bad --step"; }
   # A description given replaces the job's (from this run on); without one the job keeps its own,
   # unless --desc-auto asks for one derived from the message (or the script's command).
@@ -4036,16 +4070,24 @@ chain_lint() {
       [[ -n "$t" ]] || continue
       [[ "$steps" == *" ${t#*:} "* ]] || { echo "error: step $name: {{$t}} names no step"; rc=1; }
     done < <(grep -oE '\{\{(branch|base|result|diffstat):[a-z0-9_-]+\}\}' <<<"$txt" | tr -d '{}' | sort -u)
+    # Its condition (a repeat's `while` is part of it) must be one that can be evaluated when the step is due.
+    e=$(jq -r 'if .if == null then "" else (.if | tostring) end' <<<"$v")
+    if [[ -n "$e" ]]; then
+      e=$(cond_why "$e" cond_step_ref)
+      [[ -z "$e" ]] || { echo "error: step $name: if: $e. Grammar: $COND_GRAMMAR (REF: a step name)"; rc=1; }
+    fi
     # Conditions that read another step's findings need that step to write the FINDINGS line.
     while read -r t; do
       [[ -n "$t" ]] || continue
-      [[ "$steps" == *" $t "* ]] || { echo "error: step $name: if: findings of $t: no such step"; rc=1; continue; }
+      [[ "$steps" == *" $t "* ]] || continue   # reported above
       chain_step_text "$spec" "$t" "$files" | grep -q 'FINDINGS' \
         || echo "warning: step $name: its condition reads the findings of $t, but $t's brief doesn't mention FINDINGS (workers write that line when they review; say so in the brief)"
     done < <(jq -r '.if // empty' <<<"$v" | grep -oE 'findings(_high|_medium|_low)?\([a-z0-9_-]+\)' | sed -E 's/.*\((.*)\)/\1/' | sort -u)
   done
   return $rc
 }
+# (chain_lint's $steps: " name name "; a job that exists can be named too)
+cond_step_ref() { [[ "$steps" == *" $1 "* ]] || valid_ref_token "$1"; }
 chain_step_text() {   # SPEC STEP FILES_DIR: the step's brief/message text, inline and from files
   local v f; v=$(jq -c --arg s "$2" '.steps[$s]' <<<"$1")
   jq -r '[.brief, .message] | map(select(. != null)) | join("\n")' <<<"$v"

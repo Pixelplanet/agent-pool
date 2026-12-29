@@ -4,7 +4,7 @@
 #
 # TEST_ONLY="61" (or "10,29 61" — commas and/or spaces) runs only the listed sections; the common
 # setup below still runs, and the end prints the totals plus how many sections were skipped.
-# A section is the block under its `echo "N. title"` line (1..66, 99). Without TEST_ONLY nothing
+# A section is the block under its `echo "N. title"` line (1..67, 99). Without TEST_ONLY nothing
 # changes: same checks, same count. The helpers sections share (gate, jqq, ...) are defined in the
 # setup, so they are always there; but a section may rely on state an earlier one created (jobs,
 # config snapshots, shell variables) — list those sections together, e.g. TEST_ONLY="1,3".
@@ -5581,6 +5581,33 @@ check "  and keeps those of jobs, of jobs being started, of listed sandboxes and
 check "gc removes unused old images of Docker and sbx's own builds, and only those" is "$(names)" "docker.io/library/ubuntu:26.04 docker.io/sbx/claude:new docker.io/sbx/codex:used ghcr.io/x/vibe-image@sha256:c"
 rm -rf "$J/j-20200101-000000-0001" "$FAKE_SBX_DIR/ap-live" "$FAKE_SBX_DIR/mine-running" "$VD" "$IM"
 "$AC" delete "$idk" >/dev/null
+
+echo "67. conditions that could never be evaluated are refused when a flow is checked or started, and for --if"
+cd "$T/proj"; fake_host 64 0.10
+flow67() { printf 'steps:\n  a:\n    profile: small\n    brief: review it, end with FINDINGS\n  b:\n    profile: small\n    brief: review it too, end with FINDINGS\n  fix:\n    after: [a, b]\n    profile: small\n    brief: fix it\n    if: %s\n' "$1" > "$T/f67.yaml"; ap flow check "$T/f67.yaml" 2>&1 || true; }
+for c in 'findings(a) + findings(b) > 0' '(findings(a) > 0)' 'findings(a) > 0 &&  findings(b) > 0' 'findings(a) > 0 and' 'or findings(a) > 0' \
+         'findings(a)' 'findings(a) => 1' 'findings(a) > done' 'status(a) > 0' 'status(nosuch) == done' 'exit(nosuch) != 0' 'findings(nosuch) > 0' 'count(a) > 0' 'status(a) == Done'; do
+  out=$(flow67 "\"$c\"")
+  check "flow check refuses: $c" bash -c '[[ "$1" == *"step fix: if: "*"Grammar: TERM (and|or TERM)*"* && "$1" != *"flow file OK"* ]]' _ "$out"
+done
+for c in 'findings(a) > 0 or findings_high(b) > 0' 'findings_medium(a) == 0 and findings_low(b) <= 2 and status(a) != failed' 'done == status(a)' 'exit(a) != 0' '1 < findings(b)'; do
+  check "flow check accepts: $c" grep -q "flow file OK" <<<"$(flow67 "\"$c\"")"
+done
+n=$(ap flow list | grep -c '^c-' || true); nj=$(find "$J" -mindepth 1 -maxdepth 1 -name 'j-*' | wc -l)
+flow67 '"findings(a) + findings(b) > 0"' >/dev/null
+out=$(ap flow start "$T/f67.yaml" 2>&1) && rc=0 || rc=$?
+check "flow start refuses it too, naming the step" bash -c '[[ $1 != 0 && "$2" == *"step fix: if: can"* ]]' _ "$rc" "$out"
+check "  and starts nothing" is "$(ap flow list | grep -c '^c-' || true) $(find "$J" -mindepth 1 -maxdepth 1 -name 'j-*' | wc -l)" "$n $nj"
+printf 'steps:\n  a:\n    profile: small\n    brief: review, end with FINDINGS\n  b:\n    after: a\n    profile: small\n    brief: again, end with FINDINGS\nrepeat:\n  steps: [a, b]\n  while: findings(b) + 1 > 0\n' > "$T/f67r.yaml"
+check "a repeat's while is checked" grep -q "step a_2: if: can't read" <<<"$(ap flow check "$T/f67r.yaml" 2>&1 || true)"
+idq=$(echo "x" | ap start --profile small 2>/dev/null); ap wait "$idq" --timeout 60 >/dev/null || true; runner_gone "$idq"
+nj=$(find "$J" -mindepth 1 -maxdepth 1 -name 'j-*' | wc -l)
+out=$(echo y | ap start --profile small --after "$idq" --if "findings($idq) + 1 > 0" 2>&1) && rc=0 || rc=$?
+check "start --if is checked: refused, nothing created" bash -c '[[ $1 != 0 && "$2" == *"--if: can"*"Grammar:"* && $3 == "$4" ]]' _ "$rc" "$out" "$(find "$J" -mindepth 1 -maxdepth 1 -name 'j-*' | wc -l)" "$nj"
+out=$(ap followup "$idq" --after "$idq" --if "status(nosuch) == done" --message-file "$T/f67.yaml" 2>&1) && rc=0 || rc=$?
+check "followup --if is checked" bash -c '[[ $1 != 0 && "$2" == *"--if: unknown reference"* ]]' _ "$rc" "$out"
+check "  nothing is queued or left behind" is "$(mf "$idq" '.followup_queue // [] | length') $(find "$J/$idq" -name '.followup.*' | wc -l)" "0 0"
+ap delete "$idq" >/dev/null
 
 echo "99. test cleanup only kills this run's runners"
 ( exec -a "agentctl _run j-20260101-000000-dead" sleep 300 ) & decoy=$!

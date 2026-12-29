@@ -249,6 +249,10 @@ tighter than `or`; there are no parentheses and no shell. Examples:
 findings(review) > 0
 findings_high(review) == 0 and status(build) == done
 ```
+Every `if:` (and a `repeat`'s `while:`, and `--if`) is checked against this when the flow is checked or started:
+a condition that could never be evaluated, such as `findings(a) + findings(b) > 0`, is refused with the step's
+name, and nothing is started. `>`, `<`, `>=` and `<=` compare numbers only.
+
 If a referenced result has no FINDINGS line, the step is `cancelled` (reason shown).
 
 ## Without a flow file
