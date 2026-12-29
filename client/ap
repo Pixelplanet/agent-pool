@@ -418,6 +418,10 @@ ap - send work to agent-pool workers (run inside a git repo)
            [--harness claude|codex|vibe|agy] [--setup-file FILE] [--brief-file FILE] [--include-untracked] [--run CMD] --desc TEXT
       The same in a sandbox on this computer (docs/LOCAL.md). Its id starts with l-; wait, result, logs,
       fetch, followup, stop, status and delete take it like any other. The branch arrives as sandbox/agent/ID, not on GitHub.
+  ap start --cloud [--type micro|small|medium|large|xl|included] [--harness claude|codex] [other --local options] --desc TEXT
+      The same in a Docker cloud sandbox (docs/CLOUD.md). Costs money: only when the user asks for it, and only
+      once they have set a budget. Run limit 1h (at most 6h). Same ids and commands as --local.
+  ap cloud                        cloud sandboxes: account, this month's spending against the budget, what runs
   ap local [status] | setup [--storage DIR] | login [claude|codex|vibe|agy] | list | set KEY VALUE
                                   sandboxes on this computer: check, set up, log in
   ap wait ID [--timeout SECS]     wait, then print the result (exit 0 = done, 124 = still running)
@@ -463,7 +467,7 @@ Env: AGENT_POOL_SSH (ssh host alias, default agent-pool)
 EOF
 }
 
-# Jobs on this computer (ap start --local, docs/LOCAL.md): next to a checkout's ap, or where install-claude.sh puts it.
+# Jobs on this computer (ap start --local, docs/LOCAL.md) and in Docker's cloud (--cloud, docs/CLOUD.md): next to a checkout's ap, or where install-claude.sh puts it.
 load_local() {
   local d; d="$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")/local"
   [[ -f "$d/ap-local.sh" ]] || d="${XDG_DATA_HOME:-$HOME/.local/share}/agent-pool/local"
@@ -471,13 +475,14 @@ load_local() {
   # shellcheck source=client/local/ap-local.sh
   source "$d/ap-local.sh"
 }
-has_local_flag() { local a; for a in "$@"; do [[ "$a" != --local ]] || return 0; done; return 1; }
+has_local_flag() { local a; for a in "$@"; do [[ "$a" != --local && "$a" != --cloud ]] || return 0; done; return 1; }
 local_jobs() { compgen -G "${AGENT_POOL_LOCAL_DIR:-$HOME/.agent-pool}/local/l-*/meta" >/dev/null; }
 
 c=${1:-help}; shift || true
 if [[ "${1:-}" == l-* ]]; then load_local; l_job_cmd "$c" "$@"; exit; fi
 case $c in
   local)    load_local; l_cmd "$@"; exit;;
+  cloud)    load_local; l_cmd cloud "$@"; exit;;
   start)    if has_local_flag "$@"; then load_local; l_start "$@"; exit; fi;;
   list)     # In a subshell: trouble with sbx must not hide the server's jobs. Not mixed into --json.
             if local_jobs && [[ " $* " != *" --json "* ]]; then ( load_local; l_list quiet; echo ) || true; fi;;

@@ -195,6 +195,16 @@ vibe_end() {
   rm -rf "$d/export"
 }
 
+# End the run from outside: the whole session, as timeout puts the agent in a process group of its own.
+halt() {   # STATE
+  local p; p=$(cat "$d/pid"); put state "$1"
+  pkill -TERM -s "$p"
+  for _ in $(seq 20); do pgrep -s "$p" >/dev/null || break; sleep 0.25; done
+  pkill -KILL -s "$p"
+  finish; put state "$1"
+}
+overdue() { [[ "$(opt WALL)" == 1 ]] && (( $(date +%s) - $(cat "$d/started") > $(opt LIMIT) + 45 )); }
+
 # What every end of a run needs, however it ended: the conversation for the next run, its result, uncommitted files.
 finish() {
   local s
@@ -246,17 +256,12 @@ case $cmd in
     if [[ "$s" == running ]] && ! alive; then
       sleep 0.3; s=$(cat "$d/state")   # it may have ended just now
       [[ "$s" != running ]] || { finish; s=interrupted; put state "$s"; }
+    elif [[ "$s" == running ]] && overdue; then   # a cloud sandbox was suspended: timeout did not count that
+      halt timed_out; s=timed_out
     fi
     echo "$s";;
   stop)
-    if alive; then
-      p=$(cat "$d/pid"); put state stopped
-      # The whole session: timeout puts the agent in a process group of its own.
-      pkill -TERM -s "$p"
-      for _ in $(seq 20); do pgrep -s "$p" >/dev/null || break; sleep 0.25; done
-      pkill -KILL -s "$p"
-      finish; put state stopped
-    fi; true;;
+    if alive; then halt stopped; fi; true;;
   log)
     if [[ -f "$d/out.txt" ]]; then cat "$d/out.txt"
     elif [[ -f "$d/log.jsonl" ]]; then
