@@ -51,7 +51,7 @@ if [[ -n "$cloud" ]]; then
         [[ -f "$d/state" ]] || continue
         n=$(basename "$d"); c_expire "$n"
         jq -n --arg n "$n" --arg s "$(cat "$d/state")" --arg t "$(cat "$d/type")" \
-          '{id: "sbx_01\($n)", name: $n, template: {name: "claude"}, status: $s, type: $t, ports: [{port: 80, url: "https://x.example"}]}'
+          '{id: "sbx_01\($n)", name: $n, template: {name: "claude"}, status: $s, type: $t, ports: [{port: 80, url: "https://x.example"}]} | if ($t == "included" and env.FAKE_CLOUD_HIDE_TYPE != null) then del(.type) elif $t == "included" then del(.type) + {shape: "included-20261208"} else . end'
       done | jq -s .;;
     create)
       nosub
@@ -62,6 +62,7 @@ if [[ -n "$cloud" ]]; then
         --cpus|--memory|--skills|/*|.) echo "error: $1 is not available with --cloud" >&2; exit 1;; -*) echo "error: unknown flag $1" >&2; exit 1;; *) agent=$1; shift;; esac; done
       [[ -n "$name" && -n "$type" && "$ttl" =~ ^([0-9]+)s$ && "$timeout" == stop && -n "$agent" ]] || { echo "error: fake: bad create (name=$name type=$type ttl=$ttl on-timeout=$timeout)" >&2; exit 1; }
       [[ ${FAKE_CLOUD_CREATE:-} != fail ]] || { echo "error: quota exceeded" >&2; exit 1; }
+      if [[ "$type" == included ]] && grep -qsx included "$CD"/*/type; then echo "error: create cloud sandbox: included_slot_occupied: Delete the existing included sandbox before creating another." >&2; exit 1; fi
       [[ ${FAKE_CLOUD_CREATE:-} != slow ]] || { echo "$name" > "$CD/creating"; sleep "${FAKE_CLOUD_SLOW:-3}"; }
       b="$CD/$name"; [[ ! -d "$b" ]] || { echo "error: name in use" >&2; exit 1; }
       mkdir -p "$b/home/agent"; echo running > "$b/state"; echo "$type" > "$b/type"; echo "$agent" > "$b/agent"

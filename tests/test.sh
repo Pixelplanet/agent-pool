@@ -5191,6 +5191,18 @@ check "over budget: refused, with the numbers" bash -c '[[ "$1" == *"over the cl
 check "  nothing was created or booked" is "$(nclouds) $(nlines) $(nrecs)" "0 0 0"
 ap local set CLOUD_BUDGET 0 >/dev/null
 check "budget 0: the included sandbox costs nothing and runs" matches "$(crun true --type included)" '^l-'
+nope "  a paid type doesn't" bash -c 'ap start --cloud --type micro --desc d --run true >/dev/null 2>&1'
+idi=$(basename "$(ls -d "$CD"/ap-*)"); idi=${idi#ap-}; n0=$(nlines)
+out=$(cerr ap start --cloud --type included --desc d --run true)
+check "one included sandbox per account: a second job is refused, and told which one has it" bash -c '[[ "$1" == *"job $2 still has it"* && "$1" == *"ap delete $2"* ]]' _ "$out" "$idi"
+check "  nothing was created or booked" is "$(nclouds) $(nlines) $(nrecs)" "1 $n0 1"
+out=$(FAKE_CLOUD_HIDE_TYPE=1 cerr ap start --cloud --type included --desc d --run true)
+check "  refused by sbx itself: no booking and no record stay" bash -c '[[ "$1" == *included_slot_occupied* && "$1" != *WARNING* && "$2" == "1 0 1" ]]' _ "$out" "$(nclouds) $(nopen) $(nrecs)"
+mv "$C/$idi" "$T/idi.away"; out=$(cerr ap start --cloud --type included --desc d --run true); mv "$T/idi.away" "$C/$idi"
+check "  taken by something else: says so" grep -q "not a job of this computer" <<<"$out"
+check "  a followup in it works" matches "$(cgo "$idi" "echo again")" ': done \|'
+ap delete "$idi" --remote-branch >/dev/null
+check "  after its delete the place is free" matches "$(crun true --type included)" '^l-'
 fresh; ap local set CLOUD_BUDGET 5 >/dev/null
 
 # --- a job ---
@@ -5359,7 +5371,7 @@ cerr0() { "$@" 2>"$T/c.err" || true; }
 check "hosted models are off without a budget" grep -q "hosted models are off" <<<"$(echo x | ap start --cloud --provider docker --desc d 2>&1 || true)"
 check "  and nothing is made" is "$(nclouds) $(nlines)" "0 0"
 ap local set CLOUD_MODEL_BUDGET 5 >/dev/null
-for a in "--local --provider docker" "--cloud --provider deepseek" "--cloud --provider docker --harness codex" "--cloud --provider docker --model gpt-9" "--cloud --provider docker --run true"; do
+for a in "--local --provider docker" "--cloud --provider deepseek" "--cloud --provider docker --harness codex" "--cloud --provider docker --model gpt-9" "--cloud --provider docker --run true" "--cloud --provider docker --type included"; do
   # shellcheck disable=SC2086
   nope "refused: $a" bash -c 'echo x | ap start "$@" --desc d >/dev/null 2>&1' _ $a
 done

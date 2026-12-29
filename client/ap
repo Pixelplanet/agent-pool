@@ -422,6 +422,7 @@ ap - send work to agent-pool workers (run inside a git repo)
       The same in a Docker cloud sandbox (docs/CLOUD.md). Costs money, the server doesn't: only when the user
       says so, or when the server is not free (the job was queued) and waiting would hold up the work; and only once they
       have set a budget. Run limit 1h (at most 6h). Same ids and commands as --local.
+      --type included: no compute cost with sbx+, but 1 CPU / 2 GB and one per account (delete the job to free it).
       --provider docker: Claude Code on a model Docker hosts (--model glm-5.3-flash, deepseek-v4.1-flash, glm-5.3,
       kimi-k3.1-pro), paid per token from a budget of its own.
   ap cloud                        cloud sandboxes: account, this month's spending against the budget, what runs

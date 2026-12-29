@@ -226,6 +226,18 @@ c_list() {
   local out; out=$(l_sbx ls --json </dev/null 2>/dev/null) && out=$(c_json <<<"$out") || return 1
   c_listed "$out"
 }
+# An account has one included sandbox, and a stopped one still takes the place (measured, sbx 0.57: a second create
+# answers included_slot_occupied). Asked before anything is booked.
+c_included_free() {
+  local out name id
+  out=$(l_sbx ls --json </dev/null 2>/dev/null) && out=$(c_json <<<"$out") || die "could not read sbx's list of cloud sandboxes"
+  name=$(awk -F'\t' '{ k = $1; sub(/\.[^.]*$/, "", k) } $1 ~ /\.name$/ { n[k] = substr($2, 2) } $1 ~ /\.(shape|type)$/ && tolower($2) ~ /^"included/ { i[k] = 1 }
+    END { for (k in i) if (k in n) { sub(/.*\//, "", n[k]); print n[k]; exit } }' <<<"$out")
+  [[ -n "$name" ]] || return 0
+  id=${name#ap-}
+  [[ "$name" == ap-* && -f "$L_JOBS/$id/meta" ]] || die "your account's one included cloud sandbox is taken by $name, which is not a job of this computer. Wait until it is gone, or take a paid --type (micro costs $(c_usd "$(c_price micro)") an hour)"
+  die "your account has one included cloud sandbox, and job $id still has it (also when it is stopped). Get its result, then: ap delete $id   Or continue in it: ap followup $id   Or take a paid --type (micro costs $(c_usd "$(c_price micro)") an hour)"
+}
 # running | stopped | stopping | ... | missing (not listed) | unknown. Only looks.
 c_state() {
   local list v
@@ -351,6 +363,7 @@ c_abandon() {   # ID; 1: keep the record
   l_mode cloud
   grep -q "^$id " "$C_LEDGER" 2>/dev/null || return 0   # nothing was booked, so nothing was created
   # sbx refused to make it: whatever has that name is only stopped, not removed.
+  if [[ "$L_REFUSED" == sure ]]; then c_close "$id" && return 0; fi   # sbx's answer says that it made none
   if [[ -n "$L_REFUSED" ]]; then c_stop "$id" || true
   elif c_remove "$id" && ! c_open "$id" >/dev/null; then return 0; fi
   l_set "$id" STATE failed REASON "its start failed, and it is not sure that no sandbox is left (see: ap cloud; then: ap delete $id)"

@@ -434,6 +434,7 @@ l_start() {
     l_mode cloud; where=cloud; cpus=""; mem=""
     c_budget >/dev/null || exit 2
     type=${O_TYPE:-$(l_conf CLOUD_TYPE small)}; c_type_ok "$type" || die "CLOUD_TYPE in $L_CONF is not a type: $type"
+    [[ -z "$O_PROVIDER" || "$type" != included ]] || die "--provider docker needs a paid --type (micro is the smallest): Docker can't add its hosted models to the included sandbox"
     limit=${O_LIMIT:-$(l_conf CLOUD_LIMIT 3600)}; c_check_limit "$limit"
     secs=$((limit + C_MARGIN))
   else
@@ -451,6 +452,7 @@ l_start() {
   [[ -z "$O_PROVIDER" ]] || cap=$(m_cap) || exit 2
   [[ "$O_KIND" == script || "$h" == claude ]] || l_check_login "$h"   # asks sbx: after its checks
   l_room "" "$mem"
+  [[ "$type" != included ]] || c_included_free
   ut=$(git ls-files --others --exclude-standard | sed -n 1,20p)
   if [[ -n "$ut" ]] && ! $O_UNTRACKED; then
     echo "ap: note: untracked files are NOT sent; add them with 'git add', or pass --include-untracked:" >&2; sed 's/^/ap:         /' <<<"$ut" >&2
@@ -476,7 +478,7 @@ l_start() {
     t0=$(date +%s)
     # --ttl: it stops by itself then, whatever happens here. No PATH: it only gets the bundle.
     out=$(l_sbx create --name "$sb" --type "$type" --ttl "${secs}s" --on-timeout stop ${ckit[@]+"${ckit[@]}"} "$h" </dev/null 2>&1) \
-      || { L_REFUSED=1; die "could not create the cloud sandbox: $(tail -3 <<<"$out")"; }
+      || { L_REFUSED=1; case $out in *included_slot_occupied*|*"--type included cannot launch"*) L_REFUSED=sure;; esac; die "could not create the cloud sandbox: $(tail -3 <<<"$out")"; }
     # Its deadline counts from when it was made: at the latest, from now.
     c_fix "$id" $(( $(date +%s) - t0 + secs )) || die "could not write the cloud ledger"
     c_check_new "$id" "$secs" "$t0"

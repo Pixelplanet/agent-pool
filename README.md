@@ -412,7 +412,8 @@ budget and survive a restart. Reference: [docs/FLOWS.md](docs/FLOWS.md); example
 the branch comes straight back into your repository without touching GitHub. It runs Claude Code, or with
 `--harness` Codex, Mistral Vibe or Antigravity on your own login. It needs Docker's `sbx` and a one-time setup:
 [docs/LOCAL.md](docs/LOCAL.md). With a Docker Sandboxes subscription, `ap start --cloud` runs the same jobs in
-Docker's cloud, within a monthly budget you set: [docs/CLOUD.md](docs/CLOUD.md).
+Docker's cloud, within a monthly budget you set; one very small sandbox (`--type included`) costs no compute:
+[docs/CLOUD.md](docs/CLOUD.md).
 
 ## Job lifecycle
 ```

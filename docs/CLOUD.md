@@ -6,7 +6,8 @@ the branch `sandbox/agent/ID` stay on your computer, and the job's id starts wit
 
 **It costs money, and your code is sent to Docker's servers.** When your Docker credit is used up, sandboxes keep
 running and Docker bills your account; there is no command that shows what is left. So `ap` has its own budget, and
-`--cloud` is off until you set it. Agents: the server comes first; when to use the cloud is in
+`--cloud` is off until you set it. **To spend no compute credit at all, use
+`--type included`** (small and slow, see [below](#the-included-sandbox-no-compute-cost)). Agents: the server comes first; when to use the cloud is in
 [AGENTS.md](AGENTS.md#cloud-sandboxes---cloud).
 
 ```bash
@@ -44,6 +45,11 @@ followups with `--fresh`), except:
 | Run limit | 1 hour, `--timeout SECS`, at most 6 hours. It counts wall time, also while the sandbox was paused. |
 | At the same time | one cloud job (`CLOUD_MAX_JOBS`), counted apart from local ones |
 
+**No flows.** Flows run on the pool server, so a cloud job can't be a step of one, and `--after`, `--until` and queued
+followups don't work either. A cloud job is not a one-off, though: `ap followup` continues in the same sandbox and
+conversation. For build, review and fix, the calling agent starts each job itself and passes on the result, and the
+computer has to stay on. Anything that should run as a flow belongs on the server.
+
 ## Costs
 
 | `--type` | CPUs / memory | per hour | booked for one run with the 1 h limit |
@@ -53,10 +59,31 @@ followups with `--fresh`), except:
 | `medium` | 4 / 8 GB | $0.28 | $0.35 |
 | `large` | 8 / 16 GB | $0.56 | $0.70 |
 | `xl` | 16 / 32 GB | $1.12 | $1.40 |
-| `included` | | no compute charge (one sandbox, only with the paid plan) | $0.00 |
+| `included` | 1 / 2 GB | no compute charge: [one per account](#the-included-sandbox-no-compute-cost) with sbx+ | $0.00 |
 
 Billed by the second while a sandbox runs; a stopped one costs no compute. If Docker's prices change:
 `ap local set CLOUD_PRICES "small=0.15 xl=1.20"`.
+
+## The included sandbox (no compute cost)
+The sbx+ subscription includes **one** cloud sandbox of type `included`, which may run 24/7 without any compute charge.
+Every other type uses up your compute credit, and then costs money. `ap` takes `small` unless you say otherwise, so:
+
+```bash
+ap start --cloud --type included --desc "Fix the typos in the docs" --brief-file brief.md   # one job
+ap local set CLOUD_TYPE included      # or: always, unless a job says --type
+ap local set CLOUD_BUDGET 0           # and refuse every type that costs something
+```
+
+- **It is very small**: 1 CPU, 2 GB of memory, no swap, about 9 GB of free disk (measured 2026-12-29). Good for text and
+  small code changes, scripts, a review of a diff. Not for builds, large test suites, browsers or anything with a
+  database: they run out of memory or take very long (agent-pool's own test suite is too much for it).
+- **One per account, and a stopped one still counts.** `ap` keeps a job's sandbox for followups, so the next job can only
+  use it after `ap delete ID`; `ap` says which job has it. All computers of the account share it.
+- **No hosted models in it**: `--provider docker` needs a paid type; Docker refuses the combination. Claude and Codex
+  use your own login as usual, and their tokens count there.
+- `ap` ends its jobs at the run limit (at most 6 hours) here too. For something that runs permanently, use `sbx` itself:
+  `sbx --cloud create --type included claude`. It has no deadline then, and `ap` can't use the place meanwhile.
+- Docker doesn't say what storage or traffic of it could cost; its fair use rules allow charges for excessive use.
 
 ## Docker's hosted models
 Docker also serves open models, paid per token from an inference credit of its own (the sbx+ plan includes some each
@@ -129,6 +156,7 @@ sandbox exists. `ap delete` removes the sandbox.
 
 ## Problems
 - **`cloud sandboxes can't be used: ... subscription`**: subscribe, or sign in (`sbx login`) with the account that has.
+- **`one included cloud sandbox`**: another job has it. Delete that job when you have its result, or take a paid type.
 - **`over the cloud budget`**: wait for running jobs (`ap cloud`), take a smaller `--type` or `--timeout`, or raise the budget.
 - **`already running or still booked`** although nothing runs: a failed start or a sandbox you removed by hand is booked
   until its deadline (at most 6¼ hours). Wait, or if you are sure that it is gone: `ap local set CLOUD_MAX_JOBS 2`

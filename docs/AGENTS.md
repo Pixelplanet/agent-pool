@@ -44,7 +44,11 @@ servers: if the user or the project says it may not leave, don't.
 
 - If `ap` says that the cloud or the hosted models are off or over the budget, keep the job in the server's queue. Never set or
   raise `CLOUD_BUDGET`, `CLOUD_MODEL_BUDGET`, `CLOUD_MODEL_RUN` or `CLOUD_MAX_JOBS` unless the user tells you to.
-- Take the smallest `--type` that does it (`micro`, `small`, `medium`, `large`, `xl`) and a `--timeout` that fits: run limit
+- `--type included` costs no compute, but is tiny (1 CPU, 2 GB) and there is one per account. Take it for light work without
+  builds or heavy tests, and `ap delete` the job once its result is taken over: until then nobody else can use it. Take it
+  always when the user wants to spend no credit. It can't run the hosted models.
+- No flows, `--after` or `--until` in the cloud; followups work.
+- Else take the smallest `--type` that does it (`micro`, `small`, `medium`, `large`, `xl`) and a `--timeout` that fits: run limit
   1 h, at most 6 h. A followup costs money too.
 - **Always `ap wait`** for a cloud job: that gets the result and stops its sandbox.
 - Agents: Claude (default) and Codex, with the user's own logins, or Claude Code on one of **Docker's hosted models**:
