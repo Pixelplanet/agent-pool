@@ -5109,6 +5109,13 @@ else echo "  SKIPPED: 5 checks of ap local login agy (no `script` command here t
 echo k | sbx secret set antigravity
 rm -rf "$FAKE_SBX_DIR/sbx-kit-builder"
 sbx secret rm mistral; sbx secret rm antigravity
+# --- another ap looks while the agent is being launched ---
+FAKE_SBX_LAUNCH_SLOW=2 ap start --local --desc "slow launch" --run 'echo x > slow.txt; git add slow.txt; git commit -qm slow' > "$T/slow.id" 2>/dev/null & p=$!
+idw=""; for _ in $(seq 100); do idw=$(grep -l '^DESC=slow launch' "$L"/*/meta 2>/dev/null | head -1); [[ -z "$idw" ]] || ! grep -qx STATE=running "$idw" || break; sleep 0.1; done
+idw=$(basename "$(dirname "$idw")"); ap status "$idw" >/dev/null 2>&1 || true; wait "$p" || true
+out=$(ap wait "$idw" --timeout 60 2>&1 || true)
+check "a look during the launch doesn't take the job for one that never started" bash -c '[[ "$1" == *": done"* ]] && git cat-file -e "sandbox/agent/$2:slow.txt"' _ "$out" "$idw"
+ap delete "$idw" --remote-branch >/dev/null
 # --- a repository without GitHub ---
 git remote remove origin
 idn=$(ap start --local --desc "no remote" --run 'git remote | wc -l' 2>/dev/null); out=$(ap wait "$idn" --timeout 60)
@@ -5124,7 +5131,7 @@ HOME="$FH2" "$FH2/.local/bin/ap" delete "$idi" >/dev/null
 unset AGENT_POOL_LOCAL_DIR AGENT_POOL_LOCAL_POLL; cd "$T/proj"
 
 echo "65. ap start --cloud: jobs in Docker cloud sandboxes, and the protection of the credit"
-export AGENT_POOL_LOCAL_DIR="$T/cloud home" AGENT_POOL_LOCAL_POLL=0.2 AGENT_POOL_CLOUD_POLL=0.02
+export AGENT_POOL_LOCAL_DIR="$T/cloud home" AGENT_POOL_LOCAL_POLL=0.2 AGENT_POOL_CLOUD_POLL=0.02 AGENT_POOL_CLOUD_SETTLE=0
 C="$AGENT_POOL_LOCAL_DIR/local"; LEDGER="$AGENT_POOL_LOCAL_DIR/cloud.ledger"; CD="$FAKE_SBX_DIR.cloud"
 rm -rf "$CD"; mkdir -p "$CD" "$AGENT_POOL_LOCAL_DIR"; : > "$CD/starts"
 rm -f "$FAKE_SBX_DIR/secrets" "$FAKE_SBX_DIR/secret-store"; unset FAKE_SBX_OPENAI   # (its local job too: no secrets of earlier sections)
@@ -5463,6 +5470,16 @@ kill -KILL -- "-$p"; wait "$p" 2>/dev/null || true
 read -r bs bn <<<"$(periods | grep "^$idt " | tail -1 | awk '{print $4, $5}')"
 check "  killed during the restart: the booking reaches past the deadline it got" bash -c '(( $1 + $2 >= $3 ))' _ "$bs" "$bn" "$(cat "$CD/ap-$idt/expires")"
 
+# --- ap killed while its restart is still on its way: "stopped" is no proof yet ---
+fresh; idt=$(crun true)
+FAKE_CLOUD_RESUME_SLOW=30 setsid ap followup "$idt" --run true --timeout 60 >/dev/null 2>&1 </dev/null & p=$!
+for _ in $(seq 100); do [[ "$(nopen)" == 0 ]] || break; sleep 0.1; done
+kill -KILL -- "-$p"; wait "$p" 2>/dev/null || true
+AGENT_POOL_CLOUD_SETTLE=120 ap list >/dev/null 2>&1 || true; AGENT_POOL_CLOUD_SETTLE=120 ap cloud >/dev/null 2>&1 || true
+check "killed before the restart shows: still booked for now" is "$(nopen) $(cstate "$idt")" "1 stopped"
+rm -rf "${C:?}/$idt/.lock"*; ap list >/dev/null 2>&1 || true
+check "  and no longer once that time has passed" is "$(nopen)" 0
+
 # --- a listing that is not wholly understood, or another account's, ends no booking ---
 export FAKE_CLOUD_STOP=ignore; fresh; idt=$(crun true 2>/dev/null)
 for l in comma unnamed empty other; do
@@ -5550,7 +5567,7 @@ check "listing: an empty one as null" bash "$T/c65.sh" "$ROOT" listed '{"sandbox
 for j in '[{"name":"a","status":"stopped",}]' '[{"name":"a"}] x' '[{"name":"a"}' '[{"status":"stopped"}]' '[{"name":"a"},1]' '{"items":[]}' '<html>' '[{"name" "a"}]'; do
   nope "listing not understood: $j" bash "$T/c65.sh" "$ROOT" listed "$j"
 done
-unset AGENT_POOL_LOCAL_DIR AGENT_POOL_LOCAL_POLL AGENT_POOL_CLOUD_POLL; cd "$T/proj"
+unset AGENT_POOL_LOCAL_DIR AGENT_POOL_LOCAL_POLL AGENT_POOL_CLOUD_POLL AGENT_POOL_CLOUD_SETTLE; cd "$T/proj"
 
 echo "66. gc and delete free leftover data volumes and old agent images"
 cd "$T/proj"; fake_host 64 0.10

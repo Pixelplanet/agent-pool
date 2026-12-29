@@ -491,8 +491,11 @@ ap: (the agy kit is for linux/amd64 only)";; esac
   else l_exec "$sb" git -C /home/agent/workspace/repo remote remove origin; fi || die "could not set the remote in the sandbox"
   l_exec "$sb" touch "$L_SB_JOB/ready" || die "the sandbox does not answer"
   # On record as running before the launch: if its answer gets lost the agent may be at work, and nothing is removed.
+  # With the job's lock: another ap that looks in between would take it for a run that never started.
+  l_jlock "$id" || die "could not start the agent in the sandbox"
   l_set "$id" STATE running; L_NEW=""
   l_launch "$id" 1 "$O_KIND" || l_launched "$id" || { L_NEW=$id; die "could not start the agent in the sandbox"; }
+  l_junlock "$id"
   echo "$id"
   { l_line "$id"
     if [[ -z "$where" ]]; then echo "local: runs on this computer and stops with it; get the result with: ap wait $id --timeout 540"

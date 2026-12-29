@@ -263,10 +263,18 @@ c_no_ttl() {   # ID
 }
 
 # --- stop, start, remove ---
+# ID is listed as stopped. That ends its booking, unless it is so new that a start may still be on its way
+# (its ap was killed, the request wasn't): then it stays for now. A stop that ap asked for since counts at once.
+c_seen_stopped() {
+  local o start req; o=$(c_open "$1") || return 0
+  read -r start _ <<<"$o"; req=$(l_get "$1" STOPREQ)
+  (( $(c_now) - start >= ${AGENT_POOL_CLOUD_SETTLE:-120} || ${req:-0} >= start )) || return 0
+  c_close "$1"
+}
 c_stop() {   # ID: stop its sandbox. 0: its booking has ended.
   local id=$1 s; s=$(c_state "$id")
   case $s in
-    stopped) ;;
+    stopped) c_seen_stopped "$id" && ! c_open "$id" >/dev/null; return;;
     missing) c_passed "$id" || return 1;;   # not proof that nothing runs: booked until the deadline
     *) [[ "$s" != running || ! -f "$L_JOBS/$id/meta" ]] || l_set "$id" STOPREQ "$(c_now)"
        l_sbx stop "ap-$id" >/dev/null 2>&1 </dev/null || true
@@ -353,7 +361,7 @@ c_refresh_held() {   # ID MODE; with the job's lock held
   vm=$(c_state "$id")
   if [[ "$st" == starting ]]; then   # ap was killed during the start; had it got as far as the agent?
     case $vm in
-      stopped) c_close "$id";;
+      stopped) c_seen_stopped "$id";;
       missing) ! c_passed "$id" || c_close "$id";;
       running) s=$(l_exec "ap-$id" bash -c "cat $L_SB_JOB/runs/1/state 2>/dev/null || echo none" | tr -d '\r') || s=none
         [[ "$s" == none ]] || { l_set "$id" STATE running; c_refresh_held "$id" "$mode"; return; }
@@ -373,7 +381,7 @@ c_refresh_held() {   # ID MODE; with the job's lock held
       elif [[ $mode != collect ]]; then
         echo "ap: the cloud sandbox of $id runs although ap did not start it (your own sbx, or Docker's console?). ap stop $id stops it" >&2; return 1
       fi;;
-    stopped) c_close "$id" || return 1;;
+    stopped) c_seen_stopped "$id" || return 1;;
     stopping|starting) return 0;;
     missing) ! c_passed "$id" || c_close "$id" || true
       echo "ap: the cloud sandbox of $id is gone or not visible (removed outside ap? another Docker account?); what is booked
@@ -397,7 +405,7 @@ c_settle() {   # bookings of jobs that have no record any more end as the others
   local id
   for id in $(c_fold | awk '$6 == "-" {print $1}'); do
     [[ ! -f "$L_JOBS/$id/meta" ]] || continue
-    case "$(c_state "$id")" in stopped) c_close "$id" || true;; missing) ! c_passed "$id" || c_close "$id" || true;; esac
+    case "$(c_state "$id")" in stopped) c_seen_stopped "$id" || true;; missing) ! c_passed "$id" || c_close "$id" || true;; esac
   done
 }
 c_room() {   # ID: room for one more cloud job (not counting ID)? Counted by bookings, not by what records say.

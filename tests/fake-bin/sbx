@@ -186,6 +186,7 @@ case $cmd in
     export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$FAKE_REMOTES/.insteadOf" GIT_CONFIG_VALUE_0="https://github.com/"
     for e in "${envs[@]}"; do export "${e?}"; done
     [[ -z "${FAKE_SBX_EXEC_FAIL:-}" || " ${args[*]} " != *"$FAKE_SBX_EXEC_FAIL"* ]] || { echo "fake sbx: injected exec failure" >&2; exit 1; }
+    [[ -z "${FAKE_SBX_LAUNCH_SLOW:-}" || " ${args[*]} " != *"run.sh launch "* ]] || sleep "$FAKE_SBX_LAUNCH_SLOW"
     if [[ -n "${FAKE_SBX_EXEC_LOST:-}" && " ${args[*]} " == *"$FAKE_SBX_EXEC_LOST"* ]]; then
       "${args[@]}" || true; echo "fake sbx: the reply got lost" >&2; exit 1
     fi
