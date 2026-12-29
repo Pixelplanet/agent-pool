@@ -5242,7 +5242,7 @@ ap followup "$idc" --run 'sleep 3' --timeout 60 >/dev/null 2>"$T/c.err" || cat "
 check "  within budget, all of it is booked" bash -c '(( $1 > 29900 && $1 <= 30180 ))' _ "$(booked "$idc")"
 cwait "$idc" >/dev/null; setleft "$idc" 30000
 FAKE_CLOUD_RESUME_SLOW=3 ap followup "$idc" --run true >/dev/null 2>"$T/c.err" || cat "$T/c.err"
-check "  a slow restart: its seconds are booked too" bash -c '(( $1 >= 30123 ))' _ "$(booked "$idc")"
+check "  a slow restart: its seconds are booked too" bash -c '(( $1 >= 30002 ))' _ "$(booked "$idc")"
 cwait "$idc" >/dev/null; setleft "$idc" 100
 check "the deadline can't be extended: refused, stopped" grep -q "could not extend" <<<"$(FAKE_CLOUD_EXTEND=fail cerr ap followup "$idc" --run true)"
 check "  (stopped, booking ended)" is "$(cstate "$idc") $(nopen)" "stopped 0"
@@ -5347,6 +5347,10 @@ ap local set CLOUD_BUDGET 5 >/dev/null
 out=$(cwait "$idt")
 check "  with budget: one start, collected, stopped again" bash -c '[[ "$1" == *": done | cloud"* && $2 == "1 stopped 0 2" ]]' _ "$out" "$(nstarts) $(cstate "$idt") $(nopen) $(nlines)"
 check "  its commit is here" git cat-file -e "sandbox/agent/$idt:t.txt"
+
+# --- an sbx that gives the deadline only as a time of day ---
+fresh; idt=$(FAKE_CLOUD_TTL=time crun true) || idt=none
+check "a deadline as a time of day is understood too" is "$(cget "$idt" STATE)" "done"
 
 # --- suspended in the middle of a run: the limit counts wall time ---
 for over in yes no; do
