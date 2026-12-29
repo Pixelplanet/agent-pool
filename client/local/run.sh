@@ -30,7 +30,7 @@ EVENTS='
     else empty end;
   # codex: turn.completed has the conversation so far, not this turn (summary subtracts). An item of type error is a warning.
   def codex:
-    def failed: tostring | {ok: false, error: one, log: ("[result] error: " + .[0:300])};
+    def failed($tag): tostring | {ok: false, error: one, log: ("[\($tag)] error: " + .[0:300])};
     if .type == "thread.started" then {session: .thread_id, log: "[init] codex session=\(.thread_id)"}
     elif .type == "turn.started" then {started: true}
     elif .type == "item.completed" then (.item // {}
@@ -42,8 +42,8 @@ EVENTS='
     elif .type == "turn.completed" then {ok: true, log: "[result] turn completed",
       usage: (.usage // {} | {i: ([0, (.input_tokens // 0) - (.cached_input_tokens // 0)] | max), o: (.output_tokens // 0),
               cw: (.cache_write_input_tokens // 0), cr: (.cached_input_tokens // 0), turns: 1})}
-    elif .type == "turn.failed" then (.error.message? // .error // "turn failed") | failed
-    elif .type == "error" and (.message // "" | tostring | startswith("Reconnecting...") | not) then (.message // "error") | failed
+    elif .type == "turn.failed" then (.error.message? // .error // "turn failed") | failed("result")
+    elif .type == "error" and (.message // "" | tostring | startswith("Reconnecting...") | not) then (.message // "error") | failed("stream")
     else empty end;
   # vibe: the stream says nothing about success or usage; vibe_end adds that from export.json.
   def vibe:
@@ -56,9 +56,9 @@ EVENTS='
          usage: {i: ([0, ($u | map(.input_tokens // 0) | add // 0) - $k] | max), o: ($u | map(.output_tokens // 0) | add // 0),
                  cw: 0, cr: $k, turns: (.steps // 0)}}
     elif (.turnId // null) == null then empty
-    else {session: .sessionId},
-      if .type == "message" and .role == "user" and .source == "turn_start" then {started: true}
-      elif .type == "message" and .role == "assistant" then {log: ([.content[]? | .text? | strings] | join("\n"))}
+    # Any entry of a turn: the conversation was found. (A resume first finishes a turn that was cut off.)
+    else {session: .sessionId, started: true},
+      if .type == "message" and .role == "assistant" then {log: ([.content[]? | .text? | strings] | join("\n"))}
       elif .type == "effect" then {log: ("[tool] " + (.detail.display.message // .detail.input.command // .title // "" | one))}
       else empty end
     end;
