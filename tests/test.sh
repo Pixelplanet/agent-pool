@@ -5401,7 +5401,8 @@ check "at its cap the run ends" bash -c '[[ "$1" == *": stopped"* && "$1" == *"r
 check "  what it used above the cap counts too, the sandbox is stopped" is "$(tail -1 "$ML" | cut -d' ' -f2,4,5) $(cstate "$idh") $(nopen)" "1 5636700 s stopped 0"
 rm -f "$ML"; ap local set CLOUD_MODELS "glm-5.3-flash=zai-org/glm-5.3-flash=1/1/1" >/dev/null
 FAKE_CLAUDE_MU='"zai-org/glm-5.3-flash":{"inputTokens":106263}' ap followup "$idh" --message-file - <<<"more" >/dev/null 2>&1 || true; cwait "$idh" >/dev/null
-check "  a followup doesn't count the stopped run again, and uses today's prices" is "$(tail -1 "$ML" | cut -d' ' -f2,4,5)" "2 100000 s"
+# (106263 less the stopped run's 1213 in, 5000 cached, 50 out: its messages name no model here, so at the dearest prices 2, 1, 10)
+check "  a followup doesn't count the stopped run again, and uses today's prices" is "$(tail -1 "$ML" | cut -d' ' -f2,4,5)" "2 98337 s"
 ap followup "$idh" --message-file - <<<"REFUSED402" >/dev/null 2>&1 || true; cwait "$idh" >/dev/null
 check "  a run refused at its first request costs nothing" is "$(tail -1 "$ML" | cut -d' ' -f2,4,5)" "3 0 s"
 FAKE_CLAUDE_MU='"zai-org/glm-5.3-flash":{"inputTokens":116263}' ap followup "$idh" --message-file - <<<"more" >/dev/null 2>&1 || true; cwait "$idh" >/dev/null
