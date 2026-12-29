@@ -308,6 +308,7 @@ c_wake() {   # ID NEED [COMMAND...]
   left=$(c_ttl "$id") || { c_no_ttl "$id"; return 1; }
   # (a restart may give it sbx's default, and takes a while)
   most=$(( left > need ? left : need )); (( most >= C_RESTART )) || most=$C_RESTART
+  l_set "$id" STOPREQ ""   # an earlier stop says nothing about this start
   c_book "$id" "$type" $((most + C_SKEW)) || return 1
   L_WOKE=$id; l_set "$id" ASLEEP ""
   read -r start _ <<<"$(c_open "$id")"

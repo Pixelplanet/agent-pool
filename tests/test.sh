@@ -5111,7 +5111,7 @@ rm -rf "$FAKE_SBX_DIR/sbx-kit-builder"
 sbx secret rm mistral; sbx secret rm antigravity
 # --- another ap looks while the agent is being launched ---
 FAKE_SBX_LAUNCH_SLOW=2 ap start --local --desc "slow launch" --run 'echo x > slow.txt; git add slow.txt; git commit -qm slow' > "$T/slow.id" 2>/dev/null & p=$!
-idw=""; for _ in $(seq 100); do idw=$(grep -l '^DESC=slow launch' "$L"/*/meta 2>/dev/null | head -1); [[ -z "$idw" ]] || ! grep -qx STATE=running "$idw" || break; sleep 0.1; done
+idw=""; for _ in $(seq 100); do idw=$(grep -l '^DESC=slow launch' "$L"/*/meta 2>/dev/null | head -1) || true; [[ -z "$idw" ]] || ! grep -qx STATE=running "$idw" || break; sleep 0.1; done
 idw=$(basename "$(dirname "$idw")"); ap status "$idw" >/dev/null 2>&1 || true; wait "$p" || true
 out=$(ap wait "$idw" --timeout 60 2>&1 || true)
 check "a look during the launch doesn't take the job for one that never started" bash -c '[[ "$1" == *": done"* ]] && git cat-file -e "sandbox/agent/$2:slow.txt"' _ "$out" "$idw"
