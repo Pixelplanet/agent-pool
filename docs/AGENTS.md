@@ -24,7 +24,9 @@ Workers start with **zero context**: they see only the brief and the repo.
 ## Local sandboxes (`--local`)
 `ap start --local` runs the job in a sandbox on the user's computer. Use it **only** when the user asks for a local
 sandbox, or when the task must run on that computer and may not go to the server. Otherwise use the pool: a local job takes
-memory from the user's PC, stops when it is shut down, and only one runs at a time. Options, differences and
+memory from the user's PC, stops when it is shut down, and only one runs at a time. `--harness codex|vibe|agy`
+works here too, with the user's own logins on that computer (the server's don't apply; the user runs
+`ap local login codex|vibe|agy`), and only when the user asks for that agent. Options, differences and
 setup: [LOCAL.md](LOCAL.md).
 
 ## Commands

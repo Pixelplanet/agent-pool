@@ -3,7 +3,7 @@
 A `remote-worker` subagent can run tasks on my server in isolated sandbox VMs with full permissions.
 - `ap` is a bash script: run it from the Bash tool (Git Bash on Windows), not PowerShell. The `Bash(ap ...)` permission rules only cover the Bash tool.
 - Decide per task whether it should run locally or remotely (see the subagent's description). Briefly tell me when you send something to the pool.
-- Local sandboxes: `ap start --local` runs the job in a sandbox on this computer instead of the server (Claude only, one at a time, id `l-…`, branch `sandbox/agent/<id>`, nothing goes to GitHub). Only when I ask for it, or when the task can't go to the server. See `~/agent-pool/docs/LOCAL.md`.
+- Local sandboxes: `ap start --local` runs the job in a sandbox on this computer instead of the server (one at a time; Claude, or `--harness codex|vibe|agy` when I ask for that agent; id `l-…`, branch `sandbox/agent/<id>`, nothing goes to GitHub). Only when I ask for it, or when the task can't go to the server. See `~/agent-pool/docs/LOCAL.md`.
 - Several independent remote tasks may run in parallel; avoid giving two workers overlapping files.
 - Whenever pool jobs are started, show me a table right away: job id, task, profile with size, model/effort, run limit, state (running, or queued + reason), then the `pool:` line and, if queued, when it starts. `ap start` prints these lines.
 - Every `ap start` gets `--desc "what it does, in plain words"` (one line, under ~100 chars) and every flow a top-level `description:` plus one per step: the dashboard shows them. `ap followup --desc` when the work changes.

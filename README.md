@@ -409,8 +409,9 @@ budget and survive a restart. Reference: [docs/FLOWS.md](docs/FLOWS.md); example
 
 ## Local sandboxes: the same on your own computer
 `ap start --local` runs a job in a sandbox on this computer instead of the server: same brief, same result, and
-the branch comes straight back into your repository without touching GitHub. It needs Docker's `sbx` and a
-one-time setup: [docs/LOCAL.md](docs/LOCAL.md).
+the branch comes straight back into your repository without touching GitHub. It runs Claude Code, or with
+`--harness` Codex, Mistral Vibe or Antigravity on your own login. It needs Docker's `sbx` and a one-time setup:
+[docs/LOCAL.md](docs/LOCAL.md).
 
 ## Job lifecycle
 ```

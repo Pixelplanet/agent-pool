@@ -37,8 +37,9 @@ If the pool is busy, prefer the smallest profile that will realistically work; j
 
 ## 3. Start
 (If the caller asked for a **local sandbox**: `ap start --local --desc "…" --brief-file FILE [--cpus N --mem GB]`, without
-`--profile` names of the server, `--harness` or `--after`. Wait, result, logs, followup and fetch work the same; the branch is
-`sandbox/agent/<id>` and is not on GitHub. Never switch between local and server on your own.)
+`--profile` names of the server, `--provider` or `--after`. `--harness codex|vibe|agy` only when the caller asks for that
+agent; a missing login is the user's to fix with `ap local login <agent>`. Wait, result, logs, followup and fetch work the
+same; the branch is `sandbox/agent/<id>` and is not on GitHub. Never switch between local and server on your own.)
 
 From the repository root:
 ```
