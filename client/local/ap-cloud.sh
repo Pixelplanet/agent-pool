@@ -12,7 +12,8 @@
 
 C_LEDGER=$L_HOME/cloud.ledger   # a line per started period: ID TYPE PRICE START SECONDS END|-
 C_MARGIN=900       # deadline = run limit + this: the setup before a run, collecting after it
-C_GUARD=120        # no exec this close to the deadline: the sandbox could stop first, and exec restart it
+C_SKEW=120         # how far this computer's clock may be off
+C_GUARD=240        # no exec this close to the end of a booking: the sandbox could stop first, and exec restart it
 C_COLLECT=600      # booked for a start that only collects a result
 C_MAX_LIMIT=21600
 # Dollars per hour. CLOUD_PRICES overrides single ones: "small=0.15 xl=1.20"
@@ -174,6 +175,7 @@ c_confirm() {   # ID STATE...: wait until sbx says one of these
   return 1
 }
 # Seconds until its deadline; while paused, what is left when it runs again (counted from the stop, or earlier).
+# Never less than the truth: from a time of day, C_SKEW is added.
 c_ttl() {   # ID
   local out o v since p left
   out=$(l_sbx ttl "ap-$1" --json </dev/null 2>/dev/null) && o=$(c_objects <<<"$out" | grep -E '"(expires_at|remaining_seconds)":' | head -1) || return 1
@@ -187,7 +189,7 @@ c_ttl() {   # ID
     for v in "$p" "$(l_get "$1" STOPREQ)"; do [[ -z "$v" ]] || (( v <= ${since:-0} )) || since=$v; done
   else since=$(c_now); fi
   left=$(( left - ${since:-0} )); (( left > 0 )) || left=0
-  echo "$left"
+  echo $(( left + C_SKEW ))
 }
 c_no_ttl() {   # ID
   local v; v=$(l_sbx ttl "ap-$1" --json </dev/null 2>&1 | l_clean | tr '\n' ' ' | cut -c1-200) || true
@@ -238,7 +240,7 @@ c_check_new() {   # ID SECONDS T0
   local s left
   c_confirm "$1" running || { s=$(c_state "$1"); die "sbx --cloud ls does not show the new sandbox as running (ap reads: $s); not using it. ap may not understand this version of sbx"; }
   left=$(c_ttl "$1") || { c_no_ttl "$1"; die "not using a sandbox whose deadline ap can't read"; }
-  (( left <= $2 + 120 && left + $(c_now) >= $3 + $2 - 120 )) || die "the new sandbox ends in $left s, not $2 s after its start; not using it (is this computer's clock right?)"
+  (( left <= $2 + 2 * C_SKEW && left + $(c_now) >= $3 + $2 - 10 )) || die "the new sandbox ends in about $((left - C_SKEW)) s, not $2 s after its start; not using it (is this computer's clock right?)"
 }
 # A start that did not get through. Its record goes only once no sandbox can be left over.
 c_abandon() {   # ID; 1: keep the record
@@ -367,10 +369,11 @@ c_status() {
     echo "cloud sandboxes not stopped, and ap's without a record here:"
     while IFS= read -r o; do
       name=$(c_field "$o" name) || continue
-      name=${name##*/}; s=$(c_field "$o" 'status|state') || s=unknown
-      id=${name#ap-}
+      name=${name##*/}; id=${name#ap-}
+      # (an object inside a sandbox's entry may have a name too, but no state)
+      s=$(c_field "$o" 'status|state') || { [[ "$name" == ap-* ]] || continue; s=unknown; }
       if [[ "$name" == ap-* && ! -f "$L_JOBS/$id/meta" ]]; then
-        any=true; echo "  $name | $s | NO RECORD here (another computer's job?); if it is not needed: sbx --cloud rm $name"
+        any=true; echo "  $name | $s | NO RECORD here (another computer's job?); if it is not needed: sbx --cloud rm --force $name"
       elif [[ "$s" != stopped ]]; then
         any=true
         if [[ "$name" != ap-* ]]; then echo "  $name | $s | not ap's: not counted"

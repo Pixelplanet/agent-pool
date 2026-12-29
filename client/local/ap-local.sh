@@ -539,7 +539,7 @@ l_wait() {
   local rc every=3; [[ -z "$L_CLOUD" ]] || every=10
   while :; do
     rc=0; l_refresh "$id" collect || rc=$?
-    (( rc != 2 )) || exit 2   # a cloud sandbox that may not be started: trying again would not help
+    [[ $rc != 2 || -z "$L_CLOUD" ]] || exit 2   # a cloud sandbox that may not be started: trying again would not help
     if (( rc == 0 )); then bad=0; else bad=$((bad + 1)); (( bad < 5 )) || die "gave up: the sandbox of $id does not answer"; fi
     [[ -f "$L_JOBS/$id/meta" ]] || die "$id was deleted"
     case "$(l_get "$id" STATE)" in running|starting) ;; *) break;; esac
@@ -600,7 +600,7 @@ l_delete() {
     [[ "$(l_get "$id" COMMITS)" != 1 || "$(l_get "$id" FETCHED)" == 1 ]] || $branch || die "$id has commits that are not in your repository: 'ap fetch $id' first (or --force)"
   fi
   if [[ -n "$L_CLOUD" ]]; then
-    c_remove "$id" || { $force && echo "ap: its sandbox may still exist: sbx --cloud rm ap-$id" >&2; } || die "not deleted; try again (--force drops the record anyway)"
+    c_remove "$id" || { $force && echo "ap: its sandbox may still exist: sbx --cloud rm --force ap-$id" >&2; } || die "not deleted; try again (--force drops the record anyway)"
   elif [[ "$(l_vm_state "$id")" != missing ]]; then l_sbx rm --force "ap-$id" >/dev/null 2>&1 </dev/null || die "could not remove the sandbox of $id"; fi
   repo=$(l_get "$id" GITDIR)
   git --git-dir="$repo" update-ref -d "refs/agent-pool/local/$id" 2>/dev/null || true

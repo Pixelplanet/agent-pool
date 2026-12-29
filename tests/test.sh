@@ -5082,7 +5082,7 @@ cstart() { ap start --cloud --desc t "$@" 2>"$T/c.err"; }
 # (a failed check of a job must not stop the suite)
 cwait() { ap wait "$1" --timeout 60 2>&1 || true; }
 crun() { local id; id=$(cstart --run "$1" "${@:2}") || { cat "$T/c.err" >&2; return 1; }; cwait "$id" >/dev/null; echo "$id"; }
-go() { ap followup "$1" --run "$2" "${@:3}" >/dev/null 2>"$T/c.err" && cwait "$1"; }
+cgo() { ap followup "$1" --run "$2" "${@:3}" >/dev/null 2>"$T/c.err" && cwait "$1"; }
 nstarts() { wc -l < "$CD/starts" | tr -d ' '; }
 nopen() { grep -c -- ' -$' "$LEDGER" 2>/dev/null || true; }
 nlines() { cat "$LEDGER" 2>/dev/null | wc -l | tr -d ' '; }
@@ -5150,13 +5150,13 @@ check "ap cloud: account and month" bash -c '[[ "$1" == *"cloud access works"* &
 
 # --- followups book a new period; the deadline never passes the booking ---
 : > "$FAKE_SBX_DIR/calls.log"
-go "$idc" 'sleep 1' --timeout 60 >/dev/null
+cgo "$idc" 'sleep 1' --timeout 60 >/dev/null
 b=$(booked "$idc")
-check "followup with less time: what is left of the deadline is booked, as it can't be shortened" bash -c '(( $1 > 4300 && $1 <= 4500 ))' _ "$b"
+check "followup with less time: what is left of the deadline is booked, as it can't be shortened" bash -c '(( $1 > 4400 && $1 <= 4620 ))' _ "$b"
 nope "  and not extended" grep -q " ttl +" "$FAKE_SBX_DIR/calls.log"
 check "  one start, stopped and ended again" is "$(nstarts) $(cstate "$idc") $(nopen) $(nlines)" "1 stopped 0 2"
 ap followup "$idc" --run 'sleep 4' --timeout 7200 >/dev/null 2>"$T/c.err"
-check "followup with more time: booked, then extended to just that" bash -c '[[ $1 == 8100 ]] && (( $2 <= 8100 && $2 > 8000 )) && grep -q " ttl +" "$3"' _ "$(booked "$idc")" "$(left_s "$idc")" "$FAKE_SBX_DIR/calls.log"
+check "followup with more time: booked, then extended to just that" bash -c '[[ $1 == 8100 ]] && (( $2 <= 8100 && $2 > 7850 )) && grep -q " ttl +" "$3"' _ "$(booked "$idc")" "$(left_s "$idc")" "$FAKE_SBX_DIR/calls.log"
 cwait "$idc" >/dev/null
 s0=$(nstarts); n0=$(nlines)
 ap local set CLOUD_BUDGET 0.05 >/dev/null
@@ -5171,13 +5171,13 @@ check "a resumed sandbox gets more time than left: over budget, it is stopped ag
 check "  (stopped, booking ended, job as before)" is "$(cstate "$idc") $(nopen) $(cget "$idc" STATE)" "stopped 0 done"
 setleft "$idc" 30000
 ap followup "$idc" --run 'sleep 3' --timeout 60 >/dev/null 2>"$T/c.err" || cat "$T/c.err"
-check "  within budget, all of it is booked" bash -c '(( $1 > 29900 && $1 <= 30000 ))' _ "$(booked "$idc")"
+check "  within budget, all of it is booked" bash -c '(( $1 > 29900 && $1 <= 30120 ))' _ "$(booked "$idc")"
 cwait "$idc" >/dev/null; setleft "$idc" 100
 check "the deadline can't be extended: refused, stopped" grep -q "could not extend" <<<"$(FAKE_CLOUD_EXTEND=fail cerr ap followup "$idc" --run true)"
 check "  (stopped, booking ended)" is "$(cstate "$idc") $(nopen)" "stopped 0"
 check "a followup that fails after the start stops the sandbox" grep -q "could not send the message" <<<"$(FAKE_SBX_EXEC_FAIL='tar -xf' cerr ap followup "$idc" --run true)"
 check "  (stopped, booking ended)" is "$(cstate "$idc") $(nopen)" "stopped 0"
-go "$idc" true >/dev/null
+cgo "$idc" true >/dev/null
 check "a followup of claude continues" is "$(cget "$idc" STATE)" "done"
 ap delete "$idc" --remote-branch >/dev/null
 check "delete: sandbox and record go, the ledger stays" bash -c '[[ $1 == "0 0 0" ]] && (( $2 >= 5 ))' _ "$(nclouds) $(nrecs) $(nopen)" "$(nlines)"
@@ -5320,14 +5320,16 @@ export FAKE_CLOUD_STOP=ignore FAKE_CLOUD_RM=fail
 idt=$(crun true 2>/dev/null)
 out=$(ap delete "$idt" --force 2>&1) || true
 unset FAKE_CLOUD_STOP FAKE_CLOUD_RM
-check "delete --force without rm: says how to remove it, stays booked" bash -c '[[ "$1" == *"sbx --cloud rm ap-$2"* && $3 == "0 1" ]]' _ "$out" "$idt" "$(nrecs) $(nopen)"
+check "delete --force without rm: says how to remove it, stays booked" bash -c '[[ "$1" == *"sbx --cloud rm --force ap-$2"* && $3 == "0 1" ]]' _ "$out" "$idt" "$(nrecs) $(nopen)"
 out=$(ap cloud)
-check "  ap cloud shows it as a sandbox without a record" grep -q "ap-$idt | running | NO RECORD here.*sbx --cloud rm ap-$idt" <<<"$out"
+check "  ap cloud shows it as a sandbox without a record" grep -q "ap-$idt | running | NO RECORD here.*sbx --cloud rm --force ap-$idt" <<<"$out"
 check "  and removes nothing" test -d "$CD/ap-$idt"
 rm -rf "$CD/ap-$idt"; ap cloud >/dev/null
 check "  gone for good: its booking ends" is "$(nopen)" 0
 mkdir -p "$CD/other"; echo running > "$CD/other/state"; echo small > "$CD/other/type"; echo $(( $(date +%s) + 999 )) > "$CD/other/expires"
-check "a sandbox that is not ap's: named, not counted" grep -q "other | running | not ap's" <<<"$(ap cloud)"
+out=$(ap cloud)
+check "a sandbox that is not ap's: named, not counted" grep -q "other | running | not ap's" <<<"$out"
+nope "  the template inside its entry is not a sandbox" grep -q "claude | " <<<"$out"
 rm -rf "$CD/other"
 idt=$(cstart --run 'sleep 300'); ran "$idt" 1 running || true; p=$(cat "$(chome "$idt")/job/runs/1/pid"); rm -rf "$CD/ap-$idt"; pkill -KILL -s "$p" || true
 ap list >/dev/null 2>&1
