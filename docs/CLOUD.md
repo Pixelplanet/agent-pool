@@ -61,15 +61,23 @@ Billed by the second while a sandbox runs; a stopped one costs no compute. If Do
 - **Nothing without a budget.** Each start, and each followup, first writes its worst case (price × (run limit +
   15 minutes)) into `~/.agent-pool/cloud.ledger`. It is refused if what was spent this month, plus everything reserved,
   plus this, is more than `CLOUD_BUDGET`. After the run only the time it actually took is counted.
+- **A restart is booked for the most it could get.** Before a stopped sandbox is started (followup, or collecting a
+  result), `ap` books at least one hour (sbx's default deadline) plus 2 minutes, and lowers it to the real deadline
+  right after. So a short followup or a collection needs that much room in the budget for a moment.
 - **A hard end.** Every sandbox is made with a deadline (`--ttl`, `--on-timeout stop`): run limit + 15 minutes. It holds
   if `ap` is killed or your computer is off. A followup extends it only as far as what is booked.
-- **Only sbx's word ends a booking.** Until sbx confirms that a sandbox is stopped or gone, the whole reservation stays
-  counted, with a warning. An answer `ap` can't read counts as "don't know", never as "stopped".
+- **A booking ends early only on proof:** sbx lists the sandbox as stopped, or `ap` removed a sandbox it had seen.
+  "Not listed" is no proof (a create that is still on its way, another Docker account, removed by hand): the booking
+  then stays until its deadline and is counted in full. An answer `ap` can't read completely counts as "don't know".
+- **One booking, one job.** `CLOUD_MAX_JOBS` counts open bookings, so also a sandbox whose stop is not confirmed or
+  whose start failed. `ap cloud` shows them.
 - **Looking is free.** `list`, `status`, `logs`, `cloud`, and `result` of a finished job never start a stopped sandbox.
 - **One exception, booked like any other:** if the deadline stopped a sandbox before `ap` collected the result,
   `wait`, `result`, `fetch`, `followup`, `stop` or `delete` starts it once (refused if the budget has no room for it) and
-  stops it right afterwards. A run that was suspended in the middle and is past its limit is ended.
-- Starts that fail or are killed remove their sandbox, or stay on record for `ap cloud`.
+  stops it right afterwards. A run that was suspended in the middle is ended by the first command after the start.
+- **Failed starts** remove their sandbox. If sbx said the create failed, `ap` removes nothing by name: it stops what is
+  listed under it and keeps the job on record (`ap delete ID` removes it). Once a launch was sent, the sandbox is never
+  removed without looking for the agent's work, also when the reply got lost.
 
 ## What it does not cover
 - `ap` counts **only its own jobs, started from this computer**. Your own `sbx --cloud` sandboxes, other computers,
@@ -90,6 +98,9 @@ sandbox exists. `ap delete` removes the sandbox.
 ## Problems
 - **`cloud sandboxes can't be used: ... subscription`**: subscribe, or sign in (`sbx login`) with the account that has.
 - **`over the cloud budget`**: wait for running jobs (`ap cloud`), take a smaller `--type` or `--timeout`, or raise the budget.
+- **`already running or still booked`** although nothing runs: a failed start or a sandbox you removed by hand is booked
+  until its deadline (at most 6¼ hours). Wait, or if you are sure that it is gone: `ap local set CLOUD_MAX_JOBS 2`
+  (the money stays counted either way).
 - **`sbx has not confirmed that ... stopped`**: check `ap cloud` a bit later, or `sbx --cloud stop NAME`. The reservation
   ends once sbx shows the sandbox as stopped or gone.
 - **`could not read the deadline`** or **`does not show the new sandbox as running`**: your `sbx` answers in a form `ap`

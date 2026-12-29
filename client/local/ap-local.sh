@@ -15,14 +15,14 @@
 
 L_HOME=${AGENT_POOL_LOCAL_DIR:-$HOME/.agent-pool}
 L_JOBS=$L_HOME/local; L_CONF=$L_HOME/local.conf; L_CLAUDE_ENV=$L_HOME/claude.env
-L_ID_RE='^l-[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$'
+L_ID_RE='^l-[0-9]{8}-[0-9]{6}-[0-9a-f]{4}([0-9a-f]{8})?$'   # cloud ids are longer
 L_SB_JOB=/home/agent/job
 L_VIBE_KIT=docker.io/sbx/vibe:2.25.5   # brings the credential wiring and network rules; the image has Vibe 3.2.7
 L_VIBE_TEMPLATE=ghcr.io/pixelplanet/vibe-image@sha256:1e3d564b5126798a597bfc069de1cca2c0d6a8ee06f2892d863eaa6e88e1a413
 # Keys of this computer are never handed to sbx: it could pass them on, and an API key would pay instead
 # of the login. (A Claude job gets its token from claude.env.)
 L_NOKEYS=()
-for L_V in $(compgen -e); do case $L_V in OPENAI_*|MISTRAL_*|CODEX_API_KEY|CLAUDE_CODE_OAUTH_TOKEN) L_NOKEYS+=(-u "$L_V");; esac; done
+for L_V in $(compgen -e); do case $L_V in OPENAI_*|MISTRAL_*|GEMINI_API_KEY|GOOGLE_API_KEY|CODEX_API_KEY|CLAUDE_CODE_OAUTH_TOKEN) L_NOKEYS+=(-u "$L_V");; esac; done
 l_windows() { case "$(uname -s 2>/dev/null)" in MSYS*|MINGW*|CYGWIN*) return 0;; esac; return 1; }
 l_native() { if l_windows; then cygpath -w "$1"; else printf '%s\n' "$1"; fi; }
 l_conf() { local v=""; [[ ! -f "$L_CONF" ]] || v=$(sed -n "s/^$1=//p" "$L_CONF" | tail -1 | tr -d '\r'); printf '%s\n' "${v:-${2:-}}"; }
@@ -81,6 +81,27 @@ l_vm_state() {
   [[ "$out" == *"["* ]] || return 1
   s=$(tr -d ' \r\n' <<<"$out" | grep -oE "\"name\":\"ap-$1\"[^}]*" | grep -oE '"status":"[a-z_]+"' | head -1 | cut -d'"' -f4) || true
   printf '%s\n' "${s:-missing}"
+}
+
+# `sbx rm` keeps the data volumes a kit made (Vibe's ~/.vibe): they go too. An sbx without volumes: nothing to do.
+l_volumes() { l_sbx volume ls -q --sandbox "$1" </dev/null 2>/dev/null | tr -d '\r' | grep -xE '[A-Za-z0-9][A-Za-z0-9_.-]*' || true; }
+l_rm_volumes() {   # NAMES
+  local v
+  for v in $1; do l_sbx volume rm --force "$v" >/dev/null 2>&1 </dev/null || echo "ap: note: could not remove a sandbox's volume: sbx volume rm $v" >&2; done
+}
+l_rm() {   # SANDBOX, local: remove it and its volumes. 1: it is still there
+  local v; v=$(l_volumes "$1")
+  l_sbx rm --force "$1" >/dev/null 2>&1 </dev/null || return 1
+  l_rm_volumes "$v"
+}
+# Building a kit (agy) starts a helper sandbox of up to 8 GB that stays. If it did not run before, it is stopped.
+L_BUILDER=sbx-kit-builder; L_BUILDING=""
+l_running() { l_sbx ls --json </dev/null 2>/dev/null | tr -d ' \r\n' | grep -oE "\"name\":\"$1\"[^}]*" | grep -q '"status":"running"'; }
+l_builder_watch() { l_running "$L_BUILDER" || L_BUILDING=1; }   # before a sandbox is made from a kit
+l_builder_done() {
+  [[ -n "$L_BUILDING" ]] || return 0
+  L_BUILDING=""; l_mode local
+  ! l_running "$L_BUILDER" || l_sbx stop "$L_BUILDER" >/dev/null 2>&1 </dev/null || true
 }
 
 # "PID START_TIME" of a process, and whether that very process still runs (pids are reused, soon after a reboot).
@@ -191,9 +212,11 @@ l_collect() {   # with the job's lock held
   esac
   if grep -qx 'REPO=gone' <<<"$sum"; then s=failed; reason="the repository in the sandbox is missing or was replaced; its commits could not be brought over"
   else l_pull "$id" || { echo "ap: could not get the branch of $id out of its sandbox yet" >&2; return 1; }; fi
-  if [[ -n "$L_CLOUD" ]]; then c_stop "$id" || true   # unconfirmed: it stays booked, and is looked at again
-  else l_sbx stop "ap-$id" >/dev/null 2>&1 </dev/null || true; fi
+  [[ -n "$L_CLOUD" ]] || l_sbx stop "ap-$id" >/dev/null 2>&1 </dev/null || true
   l_set "$id" STATE "$s" REASON "$reason" "${kv[@]}"
+  # In the cloud the result is on record first: killed here, ap needs no paid start to read it. An
+  # unconfirmed stop stays booked, and the next look tries it again.
+  [[ -z "$L_CLOUD" ]] || c_stop "$id" || true
 }
 # The sandbox's commits as sandbox/agent/ID in the repository the job came from.
 l_pull() {
@@ -214,7 +237,7 @@ l_lock() {
   for _ in 1 2 3; do if l_take "$L_JOBS/.lock"; then L_LOCKED=1; return 0; fi; sleep 0.3; done
   die "another local job is being started right now; try again in a minute (if not: remove $L_JOBS/.lock and .lock.steal)"
 }
-L_LOCKED=""; L_NEW=""; L_NEW_CLOUD=""; L_MAKING=""; L_WOKE=""
+L_LOCKED=""; L_NEW=""; L_NEW_CLOUD=""; L_REFUSED=""; L_WOKE=""
 l_cleanup() {
   local id
   trap '' INT TERM HUP   # a second Ctrl-C must not cut this short
@@ -224,8 +247,9 @@ l_cleanup() {
   for id in $L_HELD; do rm -f "${L_JOBS:?}/$id/.lock"; done
   if [[ -n "$L_NEW" ]]; then   # a start that did not get through leaves nothing behind
     if [[ -n "$L_NEW_CLOUD" ]]; then c_abandon "$L_NEW" || L_NEW=""
-    else l_sbx rm --force "ap-$L_NEW" >/dev/null 2>&1 </dev/null || true; fi
+    else l_mode local; l_rm "ap-$L_NEW" || true; fi
   fi
+  l_builder_done
   if [[ -n "$L_NEW" ]]; then
     git update-ref -d "refs/agent-pool/local/$L_NEW" 2>/dev/null || true
     rm -rf "${L_JOBS:?}/$L_NEW"
@@ -415,7 +439,8 @@ l_start() {
     echo "ap: note: untracked files are NOT sent; add them with 'git add', or pass --include-untracked:" >&2; sed 's/^/ap:         /' <<<"$ut" >&2
   fi
 
-  id="l-$(date +%Y%m%d-%H%M%S)-$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')"; sb="ap-$id"
+  # The cloud's sandbox names are shared by every computer of an account: more random there.
+  id="l-$(date +%Y%m%d-%H%M%S)-$(od -An -N"$([[ -n "$where" ]] && echo 6 || echo 2)" -tx1 /dev/urandom | tr -d ' \n')"; sb="ap-$id"
   mkdir -p "$L_JOBS/$id"; L_NEW=$id; L_NEW_CLOUD=$L_CLOUD
   # Kept until the job is deleted: the sandbox's commits build on this one.
   snap=$(snapshot_commit "$O_UNTRACKED"); git update-ref "refs/agent-pool/local/$id" "$snap"
@@ -430,11 +455,12 @@ l_start() {
   if [[ -n "$where" ]]; then
     c_book "$id" "$type" "$secs" || exit 2   # in the ledger before the sandbox exists
     echo "ap: creating a cloud sandbox ($type) ..." >&2
-    t0=$(date +%s); L_MAKING=1
+    t0=$(date +%s)
     # --ttl: it stops by itself then, whatever happens here. No PATH: it only gets the bundle.
     out=$(l_sbx create --name "$sb" --type "$type" --ttl "${secs}s" --on-timeout stop "$h" </dev/null 2>&1) \
-      || { L_MAKING=""; die "could not create the cloud sandbox: $(tail -3 <<<"$out")"; }
-    L_MAKING=""
+      || { L_REFUSED=1; die "could not create the cloud sandbox: $(tail -3 <<<"$out")"; }
+    # Its deadline counts from when it was made: at the latest, from now.
+    c_fix "$id" $(( $(date +%s) - t0 + secs )) || die "could not write the cloud ledger"
     c_check_new "$id" "$secs" "$t0"
   else
     echo "ap: creating a local sandbox ..." >&2
@@ -444,11 +470,13 @@ l_start() {
       vibe) agent=(-t "$(l_conf VIBE_TEMPLATE "$L_VIBE_TEMPLATE")" "$L_VIBE_KIT");;
       agy) agent=(--kit "$kit" -e AGY_CLI_DISABLE_AUTO_UPDATE=true -e "SSH_CONNECTION=sandbox 0 sandbox 0" shell);;
     esac
+    [[ "$h" != agy ]] || l_builder_watch
     if ! out=$(l_sbx create --name "$sb" --cpus "$cpus" --memory "${mem}g" --skills off --no-progress "${agent[@]}" </dev/null 2>&1); then
       case "$h $(uname -m)" in "agy arm"*|"agy aarch64") out="$out
 ap: (the agy kit is for linux/amd64 only)";; esac
       die "could not create the sandbox: $(tail -3 <<<"$out")"
     fi
+    l_builder_done
     # Detached: otherwise sbx stops it about 30 s after the last command, whatever still runs in it.
     out=$(l_sbx run -d --name "$sb" </dev/null 2>&1) || die "could not start the sandbox: $(tail -3 <<<"$out")"
   fi
@@ -462,8 +490,9 @@ ap: (the agy kit is for linux/amd64 only)";; esac
   if [[ -n "$gh" ]]; then l_exec "$sb" git -C /home/agent/workspace/repo remote set-url --push origin disabled-in-local-sandboxes
   else l_exec "$sb" git -C /home/agent/workspace/repo remote remove origin; fi || die "could not set the remote in the sandbox"
   l_exec "$sb" touch "$L_SB_JOB/ready" || die "the sandbox does not answer"
-  l_launch "$id" 1 "$O_KIND" || die "could not start the agent in the sandbox"
+  # On record as running before the launch: if its answer gets lost the agent may be at work, and nothing is removed.
   l_set "$id" STATE running; L_NEW=""
+  l_launch "$id" 1 "$O_KIND" || l_launched "$id" || { L_NEW=$id; die "could not start the agent in the sandbox"; }
   echo "$id"
   { l_line "$id"
     if [[ -z "$where" ]]; then echo "local: runs on this computer and stops with it; get the result with: ap wait $id --timeout 540"
@@ -471,6 +500,11 @@ ap: (the agy kit is for linux/amd64 only)";; esac
       echo "cloud: costs money while its sandbox runs. ap wait $id --timeout 540 gets the result and stops it; else it runs until its deadline ($(l_hm "$secs"))."
       out=$(c_sums) && echo "cloud: this month $(c_usd "${out% *}") spent, $(c_usd "${out#* }") reserved, budget $(c_usd "$(c_budget)") (ap cloud)"
     fi; } >&2
+}
+
+l_launched() {   # ID: no good answer to a launch; the agent may run all the same, so look. 1: it never started
+  l_refresh "$1" || die "no answer from the sandbox of $1, and the agent may be running there; see: ap result $1"
+  [[ "$(l_get "$1" REASON)" != "$L_NOT_STARTED" ]]
 }
 
 l_followup() {
@@ -510,10 +544,7 @@ l_followup() {
   l_set "$id" STATE running RUNS "$n" KIND "$kind" MODEL "$model" EFFORT "$effort" LIMIT "$limit" REASON "" ${O_DESC:+DESC "$O_DESC"}
   [[ "$kind" == script ]] || l_set "$id" TALKED 1
   L_WOKE=""   # from here on the record says that it runs
-  if ! l_launch "$id" "$n" "$kind"; then   # or only its answer got lost
-    l_refresh "$id" || die "no answer from the sandbox; see: ap result $id"
-    [[ "$(l_get "$id" REASON)" != "$L_NOT_STARTED" ]] || die "could not start the agent in the sandbox"
-  fi
+  l_launch "$id" "$n" "$kind" || l_launched "$id" || die "could not start the agent in the sandbox"
   l_line "$id"
 }
 
@@ -552,6 +583,7 @@ l_wait() {
 l_logs() {
   local id=$1 tail=40 n; shift; n=$(l_get "$id" RUNS)
   while (($#)); do case $1 in --tail) tail=${2:-}; [[ "$tail" =~ ^[0-9]+$ ]] || die "logs: --tail N"; shift 2;; --run) n=${2:-}; [[ "$n" =~ ^[0-9]+$ ]] || die "logs: --run N"; shift 2;; *) die "logs: $1 is not available for local jobs";; esac; done
+  l_jlock "$id" || exit 1   # its exec must not meet a sandbox another command has just stopped: it would start it
   l_refresh "$id" || true
   if [[ -f "$L_JOBS/$id/log.$n.txt" ]]; then tail -n "$tail" "$L_JOBS/$id/log.$n.txt"
   elif [[ "$(l_get "$id" STATE)" != running ]]; then echo "(no log of run $n)"
@@ -601,7 +633,8 @@ l_delete() {
   fi
   if [[ -n "$L_CLOUD" ]]; then
     c_remove "$id" || { $force && echo "ap: its sandbox may still exist: sbx --cloud rm --force ap-$id" >&2; } || die "not deleted; try again (--force drops the record anyway)"
-  elif [[ "$(l_vm_state "$id")" != missing ]]; then l_sbx rm --force "ap-$id" >/dev/null 2>&1 </dev/null || die "could not remove the sandbox of $id"; fi
+  elif [[ "$(l_vm_state "$id")" != missing ]]; then l_rm "ap-$id" || die "could not remove the sandbox of $id"
+  else l_rm_volumes "$(l_volumes "ap-$id")"; fi
   repo=$(l_get "$id" GITDIR)
   git --git-dir="$repo" update-ref -d "refs/agent-pool/local/$id" 2>/dev/null || true
   if $branch; then git --git-dir="$repo" update-ref -d "refs/remotes/sandbox/agent/$id" 2>/dev/null || true; fi
@@ -621,7 +654,10 @@ l_list() {
 }
 
 l_daemon_stop() {
-  ! l_sbx ls --json </dev/null | tr -d ' ' | grep -q '"status":"running"' || die "stop your running sandboxes first (sbx ls): the sbx service has to restart"
+  local n; n=$(l_sbx ls --json </dev/null | tr -d ' \r\n' | { grep -o '"status":"running"' || true; } | wc -l) || n=0
+  # The kit builder is a helper nobody works in: it does not count, and is stopped.
+  if l_running "$L_BUILDER"; then n=$((n - 1)); l_sbx stop "$L_BUILDER" >/dev/null 2>&1 </dev/null || true; fi
+  (( n <= 0 )) || die "stop your running sandboxes first (sbx ls): the sbx service has to restart"
   l_sbx daemon stop >/dev/null 2>&1 </dev/null || true
 }
 l_setup() {
@@ -684,12 +720,23 @@ l_login_other() {
   echo "running: $shown"
   if [[ "$h" != agy ]]; then l_env "${c[@]}" || die "that did not work; run it yourself: $shown"; return 0; fi
   [[ "$(l_sbx settings get ssh.agentForwardingEnabled </dev/null | tr -d '\r')" == false ]] || die "sandboxes could use the ssh keys of this computer. Run first: ap local setup"
-  l_sbx rm --force ap-agy-login >/dev/null 2>&1 </dev/null || true
+  local had=false; ! l_has_login antigravity || had=true
+  l_rm ap-agy-login || true
   tmp=$(mktemp -d); CLEAN_DIR=$tmp
+  l_builder_watch
   ( cd "$tmp" && l_env "${c[@]}" ) || rc=$?   # an empty folder: `sbx run` shares the current one
-  l_sbx rm --force ap-agy-login >/dev/null 2>&1 </dev/null || true
-  local v; v=$(l_secrets) && l_global_secret "$v" antigravity >/dev/null || die "no agy login was stored (sbx run ended with $rc); try again, or run it yourself: $shown"
-  echo "agy login stored"
+  l_rm ap-agy-login || true
+  l_builder_done
+  l_login_result "$had" "$rc" "$shown"
+}
+l_has_login() { local v; v=$(l_secrets) && l_global_secret "$v" "$1" >/dev/null; }   # SERVICE
+# ap can only see that a login is stored, not whether it works or whether this run made it.
+l_login_result() {   # HAD_ONE RC COMMAND
+  l_has_login antigravity || die "no agy login was stored (sbx run ended with $2); try again, or run it yourself: $3"
+  if ! $1; then echo "agy login stored"; return 0; fi
+  (( $2 == 0 )) || die "sbx run failed ($2); the agy login stored before is unchanged, and ap can't tell whether it works. Try again, or run it yourself: $3"
+  echo "an agy login is stored. There was one before, so ap can't tell whether this run renewed it; if jobs still fail
+with 401: sbx secret rm antigravity, then: ap local login agy"
 }
 l_status() {
   l_init; local v

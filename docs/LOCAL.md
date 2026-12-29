@@ -58,15 +58,21 @@ terminal it prints it) and never sees what you type. A start without the login i
 | `vibe` | `sbx secret set mistral`: a Vibe API key from <https://chat.mistral.ai/code/extensions> (Advanced) | `mistral-5-flash`; `VIBE_MODEL` | `low`, `high`, `max` | kit `docker.io/sbx/vibe` with an image that has Vibe 3.2.7; `VIBE_TEMPLATE` |
 | `agy` | a scratch sandbox with the kit: Google sign-in in your browser | the CLI's own; `AGY_MODEL` | `low` … `max` | sbx's `shell` agent with the kit `kits/antigravity-mixin`; `AGY_KIT` |
 
-- **Secrets** stay in `sbx`'s proxy: the sandbox sees placeholders. `ap` hands no `OPENAI_*`, `CODEX_API_KEY` or
-  `MISTRAL_*` variable of your computer to `sbx`, and the Claude token goes into Claude jobs only.
+- **Secrets** stay in `sbx`'s proxy: the sandbox sees placeholders. `ap` hands no `OPENAI_*`, `CODEX_API_KEY`,
+  `MISTRAL_*`, `GEMINI_API_KEY` or `GOOGLE_API_KEY` variable of your computer to `sbx`, and the Claude token goes into
+  Claude jobs only.
 - **Codex:** never store an OpenAI API key (`sbx secret set openai` without `--oauth`): it bills your API account.
   `ap` warns when the stored secret doesn't look like a ChatGPT login. A model may accept fewer levels than listed.
 - **Vibe:** a conversation keeps its model and effort; a followup's `--model` or `--effort` applies only with `--fresh`.
 - **agy:** the kit is built on your computer by `sbx`, so the first start takes longer; it is for linux/amd64 only.
-  The installer puts the kit next to `ap`. `AGY_KIT` may name another folder, or your own built kit
-  (`docker.io/…`, [kits/antigravity-mixin/README.md](../kits/antigravity-mixin/README.md)). `sbx` may ask once to
-  allow the kit's `antigravity` credential: that happens during the login. Read the terms note in that README.
+  The installer puts the kit next to `ap`. `sbx` may ask once to allow the kit's `antigravity` credential: that happens
+  during the login. Read the terms note in [kits/antigravity-mixin/README.md](../kits/antigravity-mixin/README.md).
+  Building starts a helper sandbox `sbx-kit-builder` (up to 8 GB of memory); if it did not run before, `ap` stops it.
+- **`AGY_KIT`** is another folder, or a kit you built and pushed yourself, also in a private repository of your own on
+  Docker Hub (`sbx login` with that account): `ap local set AGY_KIT docker.io/YOU/agy-kit@sha256:…`. Nothing is built
+  on your computer then.
+- **agy login:** `ap` only sees that a login is stored, not whether it works. If one was stored before, it says so
+  instead of reporting success.
 - **`--run 'CMD'`** needs no login and uses the Claude image, unless you pass `--harness`.
 - What `ap result` shows as usage is the last run's tokens; only Claude reports a cost.
 - Not here, unlike on the server: wrap-up turns at the time limit, holds after a usage limit, model lists and prices.
@@ -84,7 +90,8 @@ terminal it prints it) and never sees what you type. A start without the login i
   on the server. The other agents' logins never enter the sandbox.
 - The branch is code written by an agent: review it before you merge or run it.
 - After each run the sandbox is stopped, which frees its memory. Its disk stays until `ap delete`, which refuses while
-  the sandbox has commits that you don't have.
+  the sandbox has commits that you don't have. `ap delete` also removes the data volumes a kit made for it (Vibe's
+  `~/.vibe`, 1 GB), which `sbx rm` alone keeps.
 
 ## Problems
 - **Windows: "The file cannot be accessed by the system"** when `sbx` starts: its storage is below `AppData`. Apps installed as

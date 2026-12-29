@@ -15,8 +15,12 @@ cmd=$1; shift
 # --- cloud sandboxes (sbx --cloud): a store of their own, $FAKE_SBX_DIR.cloud/NAME/{state,expires,left,type,home} ---
 # Switches for tests:  FAKE_CLOUD_NOSUB=1      no subscription: commands fail, `ls --json` still prints []
 #   FAKE_CLOUD_LS=garbage|fail   FAKE_CLOUD_TTL=garbage|none|nanos   FAKE_CLOUD_EXTEND=fail
-#   FAKE_CLOUD_STOP=ignore|stopping|fail     FAKE_CLOUD_RM=ignore|fail
-#   FAKE_CLOUD_CREATE=fail|slow  (slow: waits $FAKE_CLOUD_SLOW seconds, then creates)
+#     comma|unnamed: every sandbox shown as stopped, in a listing with a trailing comma / an entry without a name
+#     empty|other: what another account shows: nothing, or its own sandboxes
+#   FAKE_CLOUD_STOP=ignore|stopping|fail|hang     FAKE_CLOUD_RM=ignore|fail
+#   FAKE_CLOUD_CREATE=fail|slow|lost  (slow: waits $FAKE_CLOUD_SLOW seconds, then creates; lost: creates, the reply fails)
+#   FAKE_CLOUD_RESUME_HANG=N     a resumed sandbox runs, but the command that resumed it is N seconds late
+# Both clouds and local: FAKE_SBX_EXEC_LOST=TEXT: an exec naming it runs, and then reports failure
 #   FAKE_CLOUD_RESUME_TTL=N      a resumed sandbox gets N seconds, not what was left
 #   FAKE_CLOUD_RESUME_SLOW=N     resuming takes N seconds
 # Every start of a stopped sandbox is written to $FAKE_SBX_DIR.cloud/starts.
@@ -32,7 +36,15 @@ if [[ -n "$cloud" ]]; then
   nosub() { [[ -z "${FAKE_CLOUD_NOSUB:-}" ]] || { echo "error: Cloud sandboxes require a Docker Agentic Platform subscription" >&2; exit 1; }; }
   case $cmd in
     ls)
-      case ${FAKE_CLOUD_LS:-} in garbage) echo '<html>502 bad gateway'; exit 0;; fail) echo "error: request failed" >&2; exit 1;; esac
+      case ${FAKE_CLOUD_LS:-} in
+        garbage) echo '<html>502 bad gateway'; exit 0;; fail) echo "error: request failed" >&2; exit 1;;
+        empty) echo '[]'; exit 0;; other) echo '[{"name": "their-box", "status": "running"}]'; exit 0;;
+        comma|unnamed)
+          names=$(find "$CD" -mindepth 1 -maxdepth 1 -type d -name 'ap-*' -exec basename {} \;)
+          rows=$(for n in $names; do printf '{"name": "%s", "status": "stopped"},' "$n"; done)
+          [[ $FAKE_CLOUD_LS == comma ]] && printf '[%s]\n' "$rows" || printf '[%s{"status": "running"}]\n' "$rows"
+          exit 0;;
+      esac
       [[ -z "${FAKE_CLOUD_NOSUB:-}" ]] || { echo '[]'; exit 0; }
       for d in "$CD"/*/; do
         [[ -f "$d/state" ]] || continue
@@ -54,6 +66,7 @@ if [[ -n "$cloud" ]]; then
       mkdir -p "$b/home/agent"; echo running > "$b/state"; echo "$type" > "$b/type"; echo "$agent" > "$b/agent"
       echo $(( $(date +%s) + ${ttl%s} )) > "$b/expires"
       printf '%s\n' "--name $name --type $type --ttl $ttl --on-timeout $timeout $agent" > "$b/create-args"
+      [[ ${FAKE_CLOUD_CREATE:-} != lost ]] || { echo "error: connection reset" >&2; exit 1; }
       echo "sbx_01$name";;
     ttl)
       nosub
@@ -73,7 +86,7 @@ if [[ -n "$cloud" ]]; then
       esac;;
     stop)
       nosub
-      case ${FAKE_CLOUD_STOP:-} in fail) echo "error: request failed" >&2; exit 1;; ignore) exit 0;; esac
+      case ${FAKE_CLOUD_STOP:-} in fail) echo "error: request failed" >&2; exit 1;; ignore) exit 0;; hang) sleep 30; exit 1;; esac
       for n in "$@"; do
         b="$CD/$n"; [[ -d "$b" ]] || { echo "error: sandbox not found" >&2; exit 1; }
         c_expire "$n"
@@ -102,7 +115,36 @@ if [[ -n "$cloud" ]]; then
   [[ $cmd == exec ]] || exit 0
 fi
 
+# Data volumes live in $FAKE_SBX_DIR.volumes/NAME (the sandbox's name), images in $FAKE_SBX_DIR.images.json.
+# FAKE_SBX_NO_VOLUMES=1: an sbx without `volume`, `df` and `template`.
+VD="$FAKE_SBX_DIR.volumes"; IM="$FAKE_SBX_DIR.images.json"
 case $cmd in
+  volume|df|template) [[ -z "${FAKE_SBX_NO_VOLUMES:-}" ]] || { echo "Error: unknown command \"$cmd\" for \"sbx\"" >&2; exit 1; };;
+esac
+case $cmd in
+  volume)
+    mkdir -p "$VD"
+    case "$*" in
+      "ls --json")
+        for f in "$VD"/*; do
+          [[ -f "$f" ]] || continue
+          o=$(cat "$f"); use=false; [[ "$(cat "$FAKE_SBX_DIR/$o/state" 2>/dev/null)" != running ]] || use=true
+          jq -n --arg n "$(basename "$f")" --arg s "$o" --argjson u $use '{in_use: $u, mode: "", mounted: $u, name: $n, path: "/home/agent/.vibe", sandbox_name: $s, size: "1g"}'
+        done | jq -s .;;
+      "ls -q --sandbox "*) for f in "$VD"/*; do [[ ! -f "$f" || "$(cat "$f")" != "$4" ]] || basename "$f"; done;;
+      "rm --force "*)
+        shift 2
+        for v in "$@"; do
+          [[ -f "$VD/$v" && ! -d "$FAKE_SBX_DIR/$(cat "$VD/$v")" ]] || { echo "error: volume $v is in use or not found" >&2; exit 1; }
+          rm -f "$VD/$v"
+        done;;
+      *) echo "fake sbx: unsupported volume $*" >&2; exit 1;;
+    esac;;
+  df) [[ "$*" == --json ]] || { echo "fake sbx: unsupported df $*" >&2; exit 1; }
+    cat "$IM" 2>/dev/null || echo '{"images":[]}';;
+  template)
+    [[ "$1" == rm && -f "$IM" ]] && jq -e --arg n "$2" 'any(.images[]; .names | index($n))' "$IM" >/dev/null || { echo "error: no such template" >&2; exit 1; }
+    jq --arg n "$2" '.images |= map(select(.names | index($n) | not))' "$IM" > "$IM.tmp" && mv "$IM.tmp" "$IM";;
   create)
     name="" cpus=0 mem=0 agent="" raw_args="$*"; while (($#)); do case $1 in
       --name) name=$2; shift 2;; --cpus) cpus=$2; shift 2;; --memory) mem=$2; shift 2;;
@@ -112,12 +154,18 @@ case $cmd in
     mkdir -p "$FAKE_SBX_DIR/$name/home/agent"; echo stopped > "$FAKE_SBX_DIR/$name/state"
     echo "$cpus ${mem%g}" > "$FAKE_SBX_DIR/$name/size"
     echo "${agent:-claude}" > "$FAKE_SBX_DIR/$name/agent"
-    printf '%s\n' "$raw_args" > "$FAKE_SBX_DIR/$name/create-args";;
+    printf '%s\n' "$raw_args" > "$FAKE_SBX_DIR/$name/create-args"
+    # Vibe's kit makes a data volume; a kit built from a folder starts the builder sandbox.
+    [[ "$agent" != *sbx/vibe* && "$agent" != vibe ]] || { mkdir -p "$VD"; echo "$name" > "$VD/sandbox-volume-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"; }
+    kit=""; for a in $raw_args; do [[ "$kit" != next ]] || { kit=$a; break; }; [[ "$a" != --kit ]] || kit=next; done
+    [[ ! -d "$kit" ]] || { mkdir -p "$FAKE_SBX_DIR/sbx-kit-builder"; echo running > "$FAKE_SBX_DIR/sbx-kit-builder/state"; echo "1 2" > "$FAKE_SBX_DIR/sbx-kit-builder/size"; echo shell > "$FAKE_SBX_DIR/sbx-kit-builder/agent"; }
+    [[ -z "${FAKE_SBX_CREATE_FAIL:-}" ]] || { echo "create failed" >&2; exit 1; };;
   exec)
     envs=(); wd=""
     [[ -z "$cloud" || " $* " != *" --no-progress "* && " $* " != *" --user "* ]] || { echo "error: not supported with --cloud" >&2; exit 125; }
     while [[ $1 == -* ]]; do case $1 in -e) envs+=("$2"); shift 2;; -w) wd=$2; shift 2;; --env-file) while IFS= read -r l; do [[ -z "$l" ]] || envs+=("$l"); done < "$2"; shift 2;; -i|-t|-it) shift;; *) shift;; esac; done
     name=$1; shift
+    hang=0
     root="$FAKE_SBX_DIR/$name"; [[ -z "$cloud" ]] || root="$CD/$name"
     [[ -d "$root" ]] || { echo "no such sandbox" >&2; exit 125; }
     if [[ -n "$cloud" ]]; then
@@ -126,10 +174,10 @@ case $cmd in
       if [[ "$(cat "$root/state")" != running ]]; then   # as in real sbx: exec starts a stopped sandbox
         left=${FAKE_CLOUD_RESUME_TTL:-$(cat "$root/left" 2>/dev/null || echo 0)}; (( left > 0 )) || left=5
         sleep "${FAKE_CLOUD_RESUME_SLOW:-0}"
-        echo $(( $(date +%s) + left )) > "$root/expires"; echo "$name" >> "$CD/starts"
+        echo $(( $(date +%s) + left )) > "$root/expires"; echo "$name" >> "$CD/starts"; hang=${FAKE_CLOUD_RESUME_HANG:-0}
       fi
     fi
-    echo running > "$root/state"
+    echo running > "$root/state"; sleep "$hang"
     args=(); for a in "$@"; do args+=("${a//\/home\/agent/$root/home/agent}"); done
     [[ -n "$wd" ]] && cd "${wd//\/home\/agent/$root/home/agent}"
     export HOME="$root/home/agent" SB_HOME="$root/home/agent" PATH="$HERE:$PATH" APT_CONF_D="$root/etc/apt/apt.conf.d"
@@ -137,8 +185,18 @@ case $cmd in
     export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$FAKE_REMOTES/.insteadOf" GIT_CONFIG_VALUE_0="https://github.com/"
     for e in "${envs[@]}"; do export "${e?}"; done
     [[ -z "${FAKE_SBX_EXEC_FAIL:-}" || " ${args[*]} " != *"$FAKE_SBX_EXEC_FAIL"* ]] || { echo "fake sbx: injected exec failure" >&2; exit 1; }
+    if [[ -n "${FAKE_SBX_EXEC_LOST:-}" && " ${args[*]} " == *"$FAKE_SBX_EXEC_LOST"* ]]; then
+      "${args[@]}" || true; echo "fake sbx: the reply got lost" >&2; exit 1
+    fi
     exec "${args[@]}";;
-  run)  # run -d --name NAME: start it detached
+  run)  # run -d --name NAME: start it detached. run --name NAME ... (ap local login agy): FAKE_AGY_LOGIN=store
+        # stores the antigravity secret, FAKE_AGY_LOGIN_RC is how the run ends.
+    if [[ "$1" == --name ]]; then
+      mkdir -p "$FAKE_SBX_DIR/$2"; echo stopped > "$FAKE_SBX_DIR/$2/state"
+      mkdir -p "$FAKE_SBX_DIR/sbx-kit-builder"; echo running > "$FAKE_SBX_DIR/sbx-kit-builder/state"; echo "1 2" > "$FAKE_SBX_DIR/sbx-kit-builder/size"
+      [[ ${FAKE_AGY_LOGIN:-} != store ]] || echo "service antigravity" >> "$FAKE_SBX_DIR/secrets"
+      exit "${FAKE_AGY_LOGIN_RC:-0}"
+    fi
     [[ "$1 $2" == "-d --name" && -d "$FAKE_SBX_DIR/$3" ]] || { echo "fake sbx: unsupported run $*" >&2; exit 1; }
     echo running > "$FAKE_SBX_DIR/$3/state"; touch "$FAKE_SBX_DIR/$3/detached";;
   version) echo "sbx version v0.0.0-fake";;
