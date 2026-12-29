@@ -411,7 +411,8 @@ budget and survive a restart. Reference: [docs/FLOWS.md](docs/FLOWS.md); example
 `ap start --local` runs a job in a sandbox on this computer instead of the server: same brief, same result, and
 the branch comes straight back into your repository without touching GitHub. It runs Claude Code, or with
 `--harness` Codex, Mistral Vibe or Antigravity on your own login. It needs Docker's `sbx` and a one-time setup:
-[docs/LOCAL.md](docs/LOCAL.md).
+[docs/LOCAL.md](docs/LOCAL.md). With a Docker Sandboxes subscription, `ap start --cloud` runs the same jobs in
+Docker's cloud, within a monthly budget you set: [docs/CLOUD.md](docs/CLOUD.md).
 
 ## Job lifecycle
 ```
@@ -481,6 +482,7 @@ For new installs, `tests/smoke.sh` checks all of this end to end.
 - [docs/AGENTS.md](docs/AGENTS.md): the guide agents read (commands, profiles, models and harnesses, runbooks)
 - [docs/FLOWS.md](docs/FLOWS.md): flows (build -> review -> fix) and templates
 - [docs/LOCAL.md](docs/LOCAL.md): sandboxes on your own computer (`ap start --local`)
+- [docs/CLOUD.md](docs/CLOUD.md): Docker cloud sandboxes (`ap start --cloud`): setup, costs, spending protection
 - [docs/PROVIDERS.md](docs/PROVIDERS.md): endpoints, the provider registry, secrets flow, Codex and Vibe facts
 - [docs/DASHBOARD.md](docs/DASHBOARD.md): the dashboard, and the security of its two write routes
 - [docs/CLIENT-SETUP.md](docs/CLIENT-SETUP.md): what an agent does to set up a project

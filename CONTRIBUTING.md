@@ -50,7 +50,8 @@ TEST_ONLY="54,55" bash tests/test.sh       # several (commas and/or spaces)
 The common setup still runs; unselected sections are skipped and the end prints how many were. The selector is
 validated first: a number that is no section, a non-numeric value or no number at all exits 2 (never a green
 "passed 0, failed 0"). A section may rely on state an earlier one created (jobs, config snapshots, shell variables),
-so list those together. **Sections that run alone:** 5, 12, 23, 29, 40, 54 and 61 (Vibe). Section 55 needs 54 (it reads `$DC`
+so list those together. **Sections that run alone:** 5, 12, 23, 29, 40, 54, 61 (Vibe), 63, 64 (local
+sandboxes) and 65 (cloud sandboxes, with a cloud mode in the fake `sbx`). Section 55 needs 54 (it reads `$DC`
 set there), so run `TEST_ONLY="54,55"`; section 56 needs earlier state and aborts alone. A section that dies under
 `TEST_ONLY` prints which one and the likely cause. Before sending a change, run the **whole** suite once: without `TEST_ONLY`
 nothing is skipped.

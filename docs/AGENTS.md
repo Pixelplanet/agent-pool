@@ -29,6 +29,13 @@ works here too, with the user's own logins on that computer (the server's don't 
 `ap local login codex|vibe|agy`), and only when the user asks for that agent. Options, differences and
 setup: [LOCAL.md](LOCAL.md).
 
+## Cloud sandboxes (`--cloud`)
+`ap start --cloud` runs the job in a Docker cloud sandbox. Use it **only when the user asks for the cloud**: it costs
+money, and the code leaves for Docker's servers. Never pick it yourself (not when the pool is full or a local job can't
+run either), and never set or raise `CLOUD_BUDGET` unless the user tells you to. A followup of a cloud job costs money
+too. Always `ap wait` for a cloud job: that stops its sandbox. Only Claude and Codex; `--type micro|small|medium|large|xl|included`;
+run limit 1 h, at most 6 h. Setup, costs and limits of the protection: [CLOUD.md](CLOUD.md).
+
 ## Commands
 Client machines use `ap <cmd>` from inside the repo. The host agent uses `ssh agent-pool agentctl <cmd>`.
 

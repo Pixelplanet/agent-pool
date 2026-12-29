@@ -2,6 +2,7 @@
 
 Runs a job in an isolated sandbox VM on **this computer** instead of the pool server. The agent has full permissions
 inside the sandbox and sees nothing of the computer around it. The server isn't involved at all.
+The same jobs in Docker's cloud, for money: [`ap start --cloud`](CLOUD.md).
 
 ```bash
 ap start --local --desc "Fix the parser" --brief-file brief.md     # prints an id like l-20260101-120000-ab12

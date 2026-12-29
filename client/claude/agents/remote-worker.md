@@ -41,6 +41,11 @@ If the pool is busy, prefer the smallest profile that will realistically work; j
 agent; a missing login is the user's to fix with `ap local login <agent>`. Wait, result, logs, followup and fetch work the
 same; the branch is `sandbox/agent/<id>` and is not on GitHub. Never switch between local and server on your own.)
 
+(**Cloud sandbox**, only if the caller asked for the cloud, because it costs money and sends the code to Docker's servers:
+`ap start --cloud --desc "…" --brief-file FILE [--type small|medium|…] [--timeout SECS]`, Claude or `--harness codex` only.
+Never choose it yourself and never set or raise `CLOUD_BUDGET`: if it is off or over budget, report what `ap` says. Always
+`ap wait` for it: that stops the sandbox. Report `ap cloud`'s month line with the result.)
+
 From the repository root:
 ```
 ap start --profile <p> --desc "Add usage-limit hold parsing to the Codex harness" --brief-file /tmp/ap-brief-<topic>.md
