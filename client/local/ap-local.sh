@@ -17,9 +17,10 @@ L_ID_RE='^l-[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$'
 L_SB_JOB=/home/agent/job
 L_VIBE_KIT=docker.io/sbx/vibe:2.25.5   # brings the credential wiring and network rules; the image has Vibe 3.2.7
 L_VIBE_TEMPLATE=ghcr.io/pixelplanet/vibe-image@sha256:1e3d564b5126798a597bfc069de1cca2c0d6a8ee06f2892d863eaa6e88e1a413
-# API keys of this computer: sbx could pick them up, and they would pay instead of the login.
+# Keys of this computer are never handed to sbx: it could pass them on, and an API key would pay instead
+# of the login. (A Claude job gets its token from claude.env.)
 L_NOKEYS=()
-for L_V in $(compgen -e); do case $L_V in OPENAI_*|MISTRAL_*|CODEX_API_KEY) L_NOKEYS+=(-u "$L_V");; esac; done
+for L_V in $(compgen -e); do case $L_V in OPENAI_*|MISTRAL_*|CODEX_API_KEY|CLAUDE_CODE_OAUTH_TOKEN) L_NOKEYS+=(-u "$L_V");; esac; done
 l_windows() { case "$(uname -s 2>/dev/null)" in MSYS*|MINGW*|CYGWIN*) return 0;; esac; return 1; }
 l_native() { if l_windows; then cygpath -w "$1"; else printf '%s\n' "$1"; fi; }
 l_conf() { local v=""; [[ ! -f "$L_CONF" ]] || v=$(sed -n "s/^$1=//p" "$L_CONF" | tail -1 | tr -d '\r'); printf '%s\n' "${v:-${2:-}}"; }
@@ -344,7 +345,7 @@ l_message() {   # FILE: the brief or message
 l_start() {
   l_opts start "$@"
   git rev-parse --verify -q HEAD >/dev/null 2>&1 || die "run inside a git repository with at least one commit"
-  local h model limit cpus mem tmp id repo ut root sb gh out snap kit="" agent=()
+  local h model limit cpus mem tmp id repo ut root sb gh out snap kit="" agent=() need=()
   h=${O_HARNESS:-claude}; model=${O_MODEL:-$(l_model_default "$h")}
   l_check_agent "$h" "$model" "$O_EFFORT"
   limit=${O_LIMIT:-$(l_conf LIMIT 10800)}; cpus=${O_CPUS:-$(l_conf CPUS 2)}; mem=${O_MEM:-$(l_conf MEM_GB 4)}
@@ -391,7 +392,8 @@ ap: (the agy kit is for linux/amd64 only)";; esac
   l_exec "$sb" bash -c '! ssh-add -l >/dev/null 2>&1' || die "the sandbox can use this computer's ssh keys; not starting. Run: ap local setup"
   l_send "$id" "$tmp/in" || die "could not send the job to the sandbox"
   gh=$(origin_repo 2>/dev/null) || gh=""
-  out=$(l_exec -e "JOB_ID=$id" -e "REPO=${gh:-local/none}" -e "BASE=local" -e "BRANCH=agent/$id" -e GIT_TERMINAL_PROMPT=0 \
+  [[ "$h" == claude ]] || need=(-e "APT_PACKAGES=jq procps")   # what run.sh needs, should the image lack it
+  out=$(l_exec ${need[@]+"${need[@]}"} -e "JOB_ID=$id" -e "REPO=${gh:-local/none}" -e "BASE=local" -e "BRANCH=agent/$id" -e GIT_TERMINAL_PROMPT=0 \
     "$sb" bash "$L_SB_JOB/bootstrap.sh" 2>&1) || die "setting up the repository in the sandbox failed: $(tail -5 <<<"$out")"
   # Nothing leaves for GitHub from here, also when sbx has a GitHub secret of the user.
   if [[ -n "$gh" ]]; then l_exec "$sb" git -C /home/agent/workspace/repo remote set-url --push origin disabled-in-local-sandboxes

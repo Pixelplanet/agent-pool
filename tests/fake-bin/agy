@@ -68,7 +68,7 @@ seen=no; [[ -f local-only.txt ]] && seen=yes
 edit=no; grep -q "local edit" README.md && edit=yes
 echo "agy run $(date +%s%N) conv=${conv:-none}" >> work.txt
 git add -A && git commit -qm "fake agy work"
-git push -q -u origin "$branch"
+[[ "$(git remote get-url --push origin 2>/dev/null || echo disabled)" == disabled* ]] || git push -q -u origin "$branch"   # local sandboxes don't push
 if [[ $prompt != *NORESULT* ]]; then
   {
     echo "## Summary"

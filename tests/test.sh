@@ -4782,7 +4782,7 @@ ap wait "$idl" --timeout 30 >/dev/null || true
 check "interrupted run: stopped, says how to go on" bash -c '[[ "$1" == stopped && "$2" == *interrupted*followup* ]]' _ "$(lget "$idl" STATE)" "$(lget "$idl" REASON)"
 # --- refused options, failed start ---
 n=$(nboxes)
-for o in "--after j-1" "--until true" "--harness codex" "--mem 0" "--timeout 0" "--effort huge" "--model a;b"; do
+for o in "--after j-1" "--until true" "--provider x" "--mem 0" "--timeout 0" "--effort huge" "--model a;b"; do
   read -r k v <<<"$o"; nope "refused: $o" bash -c 'echo x | ap start --local --desc d "$1" "$2" >/dev/null 2>&1' _ "$k" "$v"
 done
 nope "an empty brief is refused" bash -c 'echo " " | ap start --local --desc d 2>/dev/null'
@@ -4928,6 +4928,131 @@ check "a staged new file is sent; 4000 untracked ones don't break the start" bas
 ap delete "$idm" >/dev/null || true
 ( cd "$T" && ap local setup --storage ./st2 >/dev/null )
 check "a relative storage folder is stored as an absolute one" is "$(sed -n 's/^STORAGE=//p' "$AGENT_POOL_LOCAL_DIR/local.conf")" "$T/st2"
+# --- the other agents: codex, vibe, agy (--harness) ---
+printf 'do it\n' > "$T/brief64.md"
+home() { echo "$FAKE_SBX_DIR/ap-$1/home/agent"; }
+go() { echo "$2" | ap followup "$1" "${@:3}" >/dev/null 2>"$T/l.err" && { ap wait "$1" --timeout 60 2>&1 || true; }; }   # ID MESSAGE [OPTIONS]
+made() { cat "$FAKE_SBX_DIR/ap-$1/create-args"; }
+common() { echo "--name ap-$1 --cpus 2 --memory 1g --skills off --no-progress"; }
+n=$(nboxes)
+for h in codex vibe agy; do
+  check "$h: no login: says which command, nothing is created" bash -c '[[ "$1" == *"ap local login $2"* ]]' _ "$(lerr ap start --local --harness $h --desc d --brief-file "$T/brief64.md")" "$h"
+done
+check "  (nothing)" is "$(nboxes) $(find "$L" -mindepth 1 -maxdepth 1 | wc -l)" "$n 0"
+out=$(ap local)
+check "ap local: the logins that are missing" bash -c '[[ "$1" == *"Claude login: stored"* && "$1" == *"Codex login: missing"* && "$1" == *"Vibe login: missing"* && "$1" == *"agy login: missing"* ]]' _ "$out"
+check "local login codex: the command to run" grep -q "sbx secret set openai --oauth" <<<"$(ap local login codex </dev/null)"
+check "local login vibe: the command to run" grep -q "sbx secret set mistral" <<<"$(ap local login vibe </dev/null)"
+check "local login agy: the command to run, with the kit" grep -qF -- "--kit \"$ROOT/kits/antigravity-mixin\" shell -- agy" <<<"$(ap local login agy </dev/null)"
+nope "local login: unknown agent" ap local login gpt 2>/dev/null
+for o in "--harness gpt" "--harness vibe --effort medium" "--harness claude --effort ultra" "--harness codex --model x[1m]" "--harness agy --effort ultra"; do
+  read -r -a oa <<<"$o"; nope "refused: $o" bash -c 'ap start --local --desc d --brief-file "$0" "$@" >/dev/null 2>&1' "$T/brief64.md" "${oa[@]}"
+done
+mv "$AGENT_POOL_LOCAL_DIR/claude.env" "$T/claude.env.64"
+idr=$(ap start --local --desc run --run true 2>/dev/null); ap wait "$idr" --timeout 40 >/dev/null || true
+check "--run needs no login and uses the claude image" is "$(made "$idr") $(lget "$idr" STATE)" "$(common "$idr") claude done"
+ap delete "$idr" >/dev/null
+idr=$(ap start --local --harness codex --desc run --run true 2>/dev/null); ap wait "$idr" --timeout 40 >/dev/null || true
+check "--run --harness codex uses its image, no login" is "$(made "$idr") $(lget "$idr" STATE)" "$(common "$idr") codex done"
+ap delete "$idr" >/dev/null
+mv "$T/claude.env.64" "$AGENT_POOL_LOCAL_DIR/claude.env"
+
+# codex
+export FAKE_SBX_OPENAI=apikey
+check "codex: an API key in sbx gets a warning" grep -q "does not look like a ChatGPT login" <<<"$(FAKE_SBX_EXEC_FAIL=bootstrap.sh lerr ap start --local --harness codex --desc d --brief-file "$T/brief64.md")"
+export FAKE_SBX_OPENAI=oauth
+check "ap local: codex login stored" grep -q "Codex login: stored" <<<"$(ap local)"
+idc=$(echo "build it" | OPENAI_API_KEY=hostkey CODEX_API_KEY=hostkey CLAUDE_CODE_OAUTH_TOKEN=hosttok ap start --local --harness codex --effort ultra --desc "codex work" 2>"$T/l.err")
+check "codex: start line" grep -q "| codex default/ultra |" "$T/l.err"
+check "codex: create arguments" is "$(made "$idc")" "$(common "$idc") codex"
+check "  jq and procps are installed if the image lacks them" grep -q "APT_PACKAGES=jq procps .*ap-$idc bash" "$FAKE_SBX_DIR/calls.log"
+out=$(ap wait "$idc" --timeout 60) || true
+check "codex: done, with the result and its usage" bash -c '[[ "$1" == *": done | local"* && "$1" == *"codex did the thing"* && "$1" == *"last run: codex default | in 600 out 200 cache-r 400 | turns 1"* ]]' _ "$out"
+check "codex: its commit is here" git cat-file -e "sandbox/agent/$idc:codex-work.txt"
+check "codex: command line, no model by default" grep -qx -- "exec --json --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check -C $(home "$idc")/workspace/repo -c check_for_update_on_startup=false -c model_reasoning_effort=ultra -" "$(home "$idc")/codex-args"
+check "codex: instructions in front of the first prompt" bash -c 'grep -q "agent/$2" "$1" && grep -q "Do NOT push" "$1" && grep -q "build it" "$1"' _ "$(home "$idc")/codex-stdin" "$idc"
+check "codex: logs" grep -q "\[Bash\] bash -lc 'make test'" <<<"$(ap logs "$idc")"
+out=$(go "$idc" "second" --model gpt-x)
+check "codex: followup resumes the thread, flags before resume" grep -q -- "-m gpt-x -c model_reasoning_effort=ultra resume th-1 -$" "$(home "$idc")/codex-args"
+check "codex: only the message, with this run's time limit" bash -c 'grep -q second "$1" && grep -q "This run may take 3h" "$1" && ! grep -q "Do NOT push" "$1"' _ "$(home "$idc")/codex-stdin"
+check "codex: usage of this run only" grep -q "in 600 out 200 cache-r 400" <<<"$out"
+out=$(go "$idc" "third" --fresh)
+check "codex: --fresh is a new thread, with instructions and the last result" bash -c '[[ "$1" == *"thread=th-2, resume=none"* ]] && grep -q "Do NOT push" "$2" && grep -q "thread=th-1, resume=th-1" "$2"' _ "$out" "$(home "$idc")/codex-stdin"
+FAKE_CODEX_REPLAY="$ROOT/tests/fixtures/codex/exec-auth-expired.jsonl" FAKE_CODEX_REPLAY_RC=0 go "$idc" "auth" >/dev/null
+check "codex: a failed turn with exit 0 is failed, and says to log in" bash -c '[[ "$1" == failed && "$2" == *401*"ap local login codex"* ]]' _ "$(lget "$idc" STATE)" "$(lget "$idc" REASON)"
+out=$(FAKE_CODEX_RESUME_FAIL=1 go "$idc" "lost")
+check "codex: a thread that can't be resumed: a new one" bash -c '[[ "$1" == *": done"* && "$1" == *"resume=none"* ]]' _ "$out"
+check "  and the log says so" grep -q "could not resume" <<<"$(ap logs "$idc")"
+go "$idc" "SLEEP=20" --timeout 2 >/dev/null
+check "codex: run limit" is "$(lget "$idc" STATE)" timed_out
+echo "SLEEP=60" | ap followup "$idc" >/dev/null; r=$(lget "$idc" RUNS)
+for _ in $(seq 40); do grep -q command_execution "$(home "$idc")/job/runs/$r/log.jsonl" 2>/dev/null && break; sleep 0.25; done
+check "codex: stop" grep -q "stopped $idc" <<<"$(ap stop "$idc")"
+s=$(cat "$(home "$idc")/job/session"); go "$idc" "go on" >/dev/null
+check "codex: and continue that thread" grep -q -- "resume $s -$" "$(home "$idc")/codex-args"
+check "codex: no Claude token and no API key of this computer" is "$(sort -u "$(home "$idc")/codex-env")" "claude_tok=none openai=none codex_key=none"
+nope "  no env file is passed" grep -q "env-file.*ap-$idc " "$FAKE_SBX_DIR/calls.log"
+ap delete "$idc" >/dev/null; unset FAKE_SBX_OPENAI
+
+# vibe
+echo k | sbx secret set mistral
+check "ap local: vibe login stored" grep -q "Vibe login: stored" <<<"$(ap local)"
+idv=$(echo "build it" | MISTRAL_API_KEY=hostkey CLAUDE_CODE_OAUTH_TOKEN=hosttok ap start --local --harness vibe --effort high --desc "vibe work" 2>"$T/l.err")
+check "vibe: create arguments" is "$(made "$idv")" "$(common "$idv") -t ghcr.io/pixelplanet/vibe-image@sha256:1e3d564b5126798a597bfc069de1cca2c0d6a8ee06f2892d863eaa6e88e1a413 docker.io/sbx/vibe:2.25.5"
+out=$(ap wait "$idv" --timeout 60) || true
+check "vibe: done, with the result and its usage" bash -c '[[ "$1" == *": done | local"* && "$1" == *"vibe did the thing"* && "$1" == *"last run: vibe mistral-5-flash | in 2500 out 100 cache-r 2500 |"* ]]' _ "$out"
+check "vibe: its commit is here" git cat-file -e "sandbox/agent/$idv:vibe-work.txt"
+check "vibe: model, thinking and a session id of ours" grep -qE -- "--session-id [0-9a-f-]{36} --model mistral-5-flash --thinking high$" "$(home "$idv")/vibe-args"
+check "vibe: config and instructions" bash -c 'grep -qx "active_model = \"mistral-5-flash\"" "$1/vibe-config.toml" && grep -q "agent/$2" "$1/vibe-agents.md" && grep -q "Do NOT push" "$1/vibe-agents.md"' _ "$(home "$idv")" "$idv"
+check "vibe: logs" grep -q "\[result\] finished" <<<"$(ap logs "$idv")"
+s=$(cat "$(home "$idv")/job/session"); out=$(go "$idv" "second" --model mistral-5-nano)
+check "vibe: --model on a session: says it keeps its model" grep -q "keeps its model.*--fresh" "$T/l.err"
+check "vibe: followup resumes, without model and thinking" bash -c 'l=$(tail -1 "$1"); [[ "$l" == *"--resume $2" && "$l" != *--model* && "$l" != *--thinking* ]]' _ "$(home "$idv")/vibe-args" "$s"
+check "  the record keeps the session's model" is "$(lget "$idv" MODEL)" mistral-5-flash
+out=$(go "$idv" "third" --fresh --model mistral-5-nano)
+check "vibe: --fresh starts a session on the new model" bash -c '[[ "$1" == *"model=mistral-5-nano, resume=none"* ]] && grep -q "active_model = \"mistral-5-nano\"" "$2/vibe-config.toml"' _ "$out" "$(home "$idv")"
+FAKE_VIBE_FAIL=class FAKE_VIBE_CLASS=rate_limit FAKE_VIBE_RC=0 go "$idv" "limit" >/dev/null
+check "vibe: a failed turn with exit 0 is failed" bash -c '[[ "$1" == failed && "$2" == *"did not finish"* ]]' _ "$(lget "$idv" STATE)" "$(lget "$idv" REASON)"
+FAKE_VIBE_NOEXPORT=1 go "$idv" "noexport" >/dev/null
+check "vibe: no export, so no proof it worked: failed" is "$(lget "$idv" STATE)" failed
+out=$(FAKE_VIBE_RESUME_FAIL=1 go "$idv" "lost")
+check "vibe: a session that can't be resumed: a new one" bash -c '[[ "$1" == *": done"* && "$1" == *"resume=none"* ]]' _ "$out"
+go "$idv" "SLEEP=20" --timeout 8 >/dev/null
+check "vibe: its own deadline is a time limit" is "$(lget "$idv" STATE)" timed_out
+echo "SLEEP=60" | ap followup "$idv" --fresh >/dev/null; r=$(lget "$idv" RUNS)
+for _ in $(seq 40); do [[ -s "$(home "$idv")/job/runs/$r/log.jsonl" ]] && break; sleep 0.25; done
+ap stop "$idv" >/dev/null; s=$(cat "$(home "$idv")/job/session"); go "$idv" "go on" >/dev/null
+check "vibe: stop, then the same session goes on" bash -c '[[ $(tail -1 "$1") == *"--resume $2" ]]' _ "$(home "$idv")/vibe-args" "$s"
+check "vibe: the VM has the proxy's placeholder, no key and no Claude token" is "$(sort -u "$(home "$idv")/vibe-env" "$(home "$idv")/vibe-claude" | tr '\n' ' ')" "MISTRAL_API_KEY=proxy-managed claude_tok=none "
+ap delete "$idv" >/dev/null
+ap local set VIBE_TEMPLATE my/vibe:1 >/dev/null; ap local set VIBE_MODEL mistral-5-nano >/dev/null
+idv=$(ap start --local --harness vibe --desc t --run true 2>/dev/null); ap wait "$idv" --timeout 40 >/dev/null || true
+check "vibe: VIBE_TEMPLATE and VIBE_MODEL settings" bash -c '[[ "$1" == *" -t my/vibe:1 docker.io/"* && "$2" == mistral-5-nano ]]' _ "$(made "$idv")" "$(lget "$idv" MODEL)"
+ap delete "$idv" >/dev/null; ap local set VIBE_TEMPLATE '' >/dev/null; ap local set VIBE_MODEL '' >/dev/null
+
+# agy
+echo k | sbx secret set antigravity
+check "ap local: agy login stored" grep -q "agy login: stored" <<<"$(ap local)"
+ida=$(echo "build it" | ap start --local --harness agy --desc "agy work" 2>"$T/l.err")
+check "agy: create arguments" is "$(made "$ida")" "$(common "$ida") --kit $ROOT/kits/antigravity-mixin -e AGY_CLI_DISABLE_AUTO_UPDATE=true -e SSH_CONNECTION=sandbox 0 sandbox 0 shell"
+out=$(ap wait "$ida" --timeout 60) || true
+check "agy: done, with the result and its usage" bash -c '[[ "$1" == *": done | local"* && "$1" == *"agy did the thing"* && "$1" == *"last run: agy default | in 1500 out 600 cache-r 9000 | turns 2"* ]]' _ "$out"
+check "agy: command line and environment, no Claude token" grep -qx "model=none effort=none conv=none mode=accept-edits settings=none input_fmt=stream-json output_fmt=stream-json autoupdate=true ssh_conn=sandbox 0 sandbox 0 gemini_key=none claude_tok=none" "$(home "$ida")/agy-args.log"
+check "agy: instructions in front of the first prompt" grep -q "Do NOT push" "$(home "$ida")/prompts.log"
+check "agy: logs" grep -q "\[run_command\] make test" <<<"$(ap logs "$ida")"
+s=$(cat "$(home "$ida")/job/session"); go "$ida" "second" --model gemini-x --effort low >/dev/null
+check "agy: followup resumes; model and effort are passed" grep -q "model=gemini-x effort=low conv=$s " "$(home "$ida")/agy-args.log"
+go "$ida" "third" --fresh >/dev/null
+check "agy: --fresh is a new conversation" bash -c 'tail -1 "$1" | grep -q "conv=none "' _ "$(home "$ida")/agy-args.log"
+go "$ida" "DENIED" >/dev/null
+check "agy: refused actions with exit 0 are a failure" is "$(lget "$ida" STATE) $(lget "$ida" REASON)" "failed permission denied"
+go "$ida" "FAIL" >/dev/null
+check "agy: a failing turn, with its error" is "$(lget "$ida" STATE) $(lget "$ida" REASON)" "failed simulated agy failure"
+go "$ida" "NOEVENT" >/dev/null
+check "agy: no result event: failed" is "$(lget "$ida" STATE)" failed
+check "followup: --harness is refused" grep -q "keeps its job's harness" <<<"$(lerr ap followup "$ida" --harness codex)"
+ap delete "$ida" >/dev/null
+sbx secret rm mistral; sbx secret rm antigravity
 # --- a repository without GitHub ---
 git remote remove origin
 idn=$(ap start --local --desc "no remote" --run 'git remote | wc -l' 2>/dev/null); out=$(ap wait "$idn" --timeout 60)
@@ -4938,6 +5063,7 @@ FH2="$T/fakehome2"; mkdir -p "$FH2/.local/bin" "$T/projY"; git init -q "$T/projY
 HOME="$FH2" PATH="$FH2/.local/bin:$PATH" "$ROOT/client/install-claude.sh" --project "$T/projY" >/dev/null
 idi=$(HOME="$FH2" "$FH2/.local/bin/ap" start --local --desc installed --run 'echo hi' 2>"$T/l.err") || cat "$T/l.err"
 check "installed ap: --local works" grep -q ": done" <<<"$(HOME="$FH2" "$FH2/.local/bin/ap" wait "$idi" --timeout 60)"
+check "installed ap: it has the agy kit" grep -qF -- "--kit \"$FH2/.local/share/agent-pool/kits/antigravity-mixin\"" <<<"$(HOME="$FH2" "$FH2/.local/bin/ap" local login agy </dev/null)"
 HOME="$FH2" "$FH2/.local/bin/ap" delete "$idi" >/dev/null
 unset AGENT_POOL_LOCAL_DIR AGENT_POOL_LOCAL_POLL; cd "$T/proj"
 

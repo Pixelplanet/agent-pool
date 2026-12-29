@@ -209,6 +209,7 @@ finish() {
 case $cmd in
   launch)
     [[ ! -e "$d/state" ]] || { echo "run $n was already started" >&2; exit 1; }
+    [[ "$(opt KIND)" == script ]] || command -v jq >/dev/null || { echo "this sandbox image has no jq" >&2; exit 1; }
     rm -f "$J/result.md"; put boot "$(boot)"; put started "$(date +%s)"
     setsid nohup bash "$0" _run "$n" </dev/null >"$d/runner.log" 2>&1 &
     put pid "$!"; put state running;;

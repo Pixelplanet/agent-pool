@@ -36,6 +36,7 @@ if [[ "${1:-}" == --version || "${1:-}" == -v ]]; then echo "vibe $ver"; exit 0;
 printf '%s\n' "$*" >> "$LOGD/vibe-args"
 [[ -z "${FAKE_DIR:-}" ]] || printf '%s\n' "$*" >> "$FAKE_DIR/vibe-args"
 printf 'MISTRAL_API_KEY=%s\n' "${MISTRAL_API_KEY-<unset>}" >> "$LOGD/vibe-env"
+printf 'claude_tok=%s\n' "${CLAUDE_CODE_OAUTH_TOKEN:-none}" >> "$LOGD/vibe-claude"
 printf 'NPM=%s PIP=%s RUSTC_WRAPPER=%s\n' "${NPM_CONFIG_REGISTRY-}" "${PIP_INDEX_URL-}" "${RUSTC_WRAPPER-}" >> "$LOGD/vibe-cacheenv"
 
 case $ver in 2.*) case " $* " in *" --output-dir "*|*" --time-limit "*|*" --session-id "*) echo "error: unexpected argument found (vibe $ver has no 3.x flags)" >&2; exit 2;; esac;; esac
@@ -195,7 +196,7 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
   branch=$(git rev-parse --abbrev-ref HEAD)
   echo "vibe run $(date +%s%N) session=$sid" >> vibe-work.txt
   git add -A && git commit -qm "fake vibe work"
-  git push -q -u origin "$branch"
+  [[ "$(git remote get-url --push origin 2>/dev/null || echo disabled)" == disabled* ]] || git push -q -u origin "$branch"   # local sandboxes don't push
   if [[ -n "${FAKE_VIBE_DIRTY:-}" ]] && ! $wrapup; then echo "left over $(date +%s%N)" > vibe-dirty.txt; fi
 else branch="(no repo)"; fi
 if [[ $prompt != *NORESULT* && -d "$LOGD/job" ]]; then

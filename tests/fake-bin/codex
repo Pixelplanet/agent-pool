@@ -47,6 +47,7 @@ esac; done
 $json || { echo "fake codex: only --json is modelled" >&2; exit 2; }
 prompt=$(cat)
 printf '%s' "$prompt" > "$LOGD/codex-stdin"
+echo "claude_tok=${CLAUDE_CODE_OAUTH_TOKEN:-none} openai=${OPENAI_API_KEY:-none} codex_key=${CODEX_API_KEY:-none}" >> "$LOGD/codex-env"
 { echo "=== exec model=${model:-none} resume=${resume:-none} cfg=${cfgs[*]:-none}"; printf '%s\n' "$prompt"; } >> "$LOGD/codex-prompts.log"
 [[ -z "$cdir" ]] || cd "$cdir"
 
@@ -97,7 +98,7 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
   branch=$(git rev-parse --abbrev-ref HEAD)
   echo "codex run $(date +%s%N) thread=$tid" >> codex-work.txt
   git add -A && git commit -qm "fake codex work"
-  git push -q -u origin "$branch"
+  [[ "$(git remote get-url --push origin 2>/dev/null || echo disabled)" == disabled* ]] || git push -q -u origin "$branch"   # local sandboxes don't push
   echo "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_2\",\"type\":\"file_change\",\"changes\":[{\"path\":\"codex-work.txt\",\"kind\":\"update\"}],\"status\":\"completed\"}}"
   if [[ -n "${FAKE_CODEX_DIRTY:-}" ]] && ! $wrapup; then echo "left over" > codex-dirty.txt; fi
 else branch="(no repo)"; fi
