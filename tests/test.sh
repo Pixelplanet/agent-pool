@@ -4,11 +4,11 @@
 #
 # TEST_ONLY="61" (or "10,29 61" — commas and/or spaces) runs only the listed sections; the common
 # setup below still runs, and the end prints the totals plus how many sections were skipped.
-# A section is the block under its `echo "N. title"` line (1..64, 99). Without TEST_ONLY nothing
+# A section is the block under its `echo "N. title"` line (1..65, 99). Without TEST_ONLY nothing
 # changes: same checks, same count. The helpers sections share (gate, jqq, ...) are defined in the
 # setup, so they are always there; but a section may rely on state an earlier one created (jobs,
 # config snapshots, shell variables) — list those sections together, e.g. TEST_ONLY="1,3".
-# Verified to run alone: 5, 12, 23, 29, 40, 54, 61 (Vibe), 63, 64. Section 55 needs 54 (it reads $DC set
+# Verified to run alone: 5, 12, 23, 29, 40, 54, 61 (Vibe), 63, 64, 65. Section 55 needs 54 (it reads $DC set
 # there): run them as TEST_ONLY="54,55"; section 56 aborts alone (it needs earlier state). A section
 # that dies under TEST_ONLY says so on stderr and names the likely cause. See CONTRIBUTING.md, "Running the tests".
 set -euo pipefail
@@ -5069,6 +5069,320 @@ check "installed ap: --local works" grep -q ": done" <<<"$(HOME="$FH2" "$FH2/.lo
 check "installed ap: it has the agy kit" grep -qF -- "--kit \"$FH2/.local/share/agent-pool/kits/antigravity-mixin\"" <<<"$(HOME="$FH2" "$FH2/.local/bin/ap" local login agy </dev/null)"
 HOME="$FH2" "$FH2/.local/bin/ap" delete "$idi" >/dev/null
 unset AGENT_POOL_LOCAL_DIR AGENT_POOL_LOCAL_POLL; cd "$T/proj"
+
+echo "65. ap start --cloud: jobs in Docker cloud sandboxes, and the protection of the credit"
+export AGENT_POOL_LOCAL_DIR="$T/cloud home" AGENT_POOL_LOCAL_POLL=0.2 AGENT_POOL_CLOUD_POLL=0.02
+C="$AGENT_POOL_LOCAL_DIR/local"; LEDGER="$AGENT_POOL_LOCAL_DIR/cloud.ledger"; CD="$FAKE_SBX_DIR.cloud"
+rm -rf "$CD"; mkdir -p "$CD" "$AGENT_POOL_LOCAL_DIR"; : > "$CD/starts"
+echo "CLAUDE_CODE_OAUTH_TOKEN=cloudtok" > "$AGENT_POOL_LOCAL_DIR/claude.env"
+CP="$T/projC"; git init -q -b main "$CP"; cd "$CP"; echo base > README.md; git add -A; git commit -qm base
+cget() { sed -n "s/^$2=//p" "$C/$1/meta"; }
+cerr() { "$@" 2>&1 >/dev/null </dev/null || true; }
+cstart() { ap start --cloud --desc t "$@" 2>"$T/c.err"; }
+# (a failed check of a job must not stop the suite)
+cwait() { ap wait "$1" --timeout 60 2>&1 || true; }
+crun() { local id; id=$(cstart --run "$1" "${@:2}") || { cat "$T/c.err" >&2; return 1; }; cwait "$id" >/dev/null; echo "$id"; }
+go() { ap followup "$1" --run "$2" "${@:3}" >/dev/null 2>"$T/c.err" && cwait "$1"; }
+nstarts() { wc -l < "$CD/starts" | tr -d ' '; }
+nopen() { grep -c -- ' -$' "$LEDGER" 2>/dev/null || true; }
+nlines() { cat "$LEDGER" 2>/dev/null | wc -l | tr -d ' '; }
+nclouds() { find "$CD" -mindepth 1 -maxdepth 1 -type d -name 'ap-*' | wc -l | tr -d ' '; }
+nrecs() { find "$C" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' '; }
+cstate() { cat "$CD/ap-$1/state"; }
+chome() { echo "$CD/ap-$1/home/agent"; }
+booked() { grep "^$1 " "$LEDGER" | tail -1 | awk '{print $5}'; }
+left_s() { echo $(( $(cat "$CD/ap-$1/expires") - $(date +%s) )); }
+ran() { for _ in $(seq 80); do [[ "$(cat "$(chome "$1")/job/runs/$2/state" 2>/dev/null)" == "$3" ]] && return 0; sleep 0.25; done; return 1; }
+back() { awk -v id="$1" -v s="$2" '$1 == id && $6 == "-" { $4 -= s } { print }' "$LEDGER" > "$LEDGER.t" && mv "$LEDGER.t" "$LEDGER"; }
+setleft() { echo "$2" > "$CD/ap-$1/left"; echo $(( $(date +%s) + $2 )) > "$CD/ap-$1/expires"; }   # of a stopped sandbox
+fresh() { rm -f "$LEDGER"; rm -rf "${C:?}" "${CD:?}"/ap-*; : > "$CD/starts"; }
+
+# --- off until a budget is set ---
+: > "$FAKE_SBX_DIR/calls.log"
+out=$(cerr ap start --cloud --desc d --run true)
+check "no budget: refused, and says how to turn it on" bash -c '[[ "$1" == *"cost money"* && "$1" == *"ap local set CLOUD_BUDGET 5"* ]]' _ "$out"
+nope "  nothing was asked of the cloud" grep -q -- "--cloud" "$FAKE_SBX_DIR/calls.log"
+check "  and ap cloud says it is off" grep -q "cloud sandboxes: off" <<<"$(ap cloud)"
+for o in "CLOUD_BUDGET five" "CLOUD_BUDGET -1" "CLOUD_LIMIT 21601" "CLOUD_TYPE huge" "CLOUD_MAX_JOBS 0" "CLOUD_PRICES small=x" "CLOUD_PRICES tiny=1"; do
+  read -r k v <<<"$o"; nope "ap local set refuses $o" ap local set "$k" "$v" 2>/dev/null
+done
+check "ap local set takes prices" is "$(ap local set CLOUD_PRICES "small=0.14 xl=1.20")" "CLOUD_PRICES=small=0.14 xl=1.20"
+ap local set CLOUD_PRICES '' >/dev/null; ap local set CLOUD_BUDGET 5 >/dev/null
+for o in "--harness vibe" "--harness agy" "--cpus 2" "--mem 4" "--profile small" "--type huge" "--timeout 21601" "--local x"; do
+  read -r -a oa <<<"$o"; [[ "$o" != "--local x" ]] || oa=(--local)
+  nope "refused with --cloud: $o" bash -c 'ap start --cloud --desc d --run true "$@" >/dev/null 2>&1' _ "${oa[@]}"
+done
+check "  vibe: says why" grep -q "not available in the cloud yet" <<<"$(cerr ap start --cloud --harness vibe --desc d --run true)"
+nope "--type without --cloud is refused" ap start --local --type small --desc d --run true 2>/dev/null
+check "  (nothing was created or booked)" is "$(nclouds) $(nlines) $(nrecs)" "0 0 0"
+
+# --- over budget ---
+ap local set CLOUD_BUDGET 0.10 >/dev/null
+out=$(cerr ap start --cloud --desc d --run true)
+check "over budget: refused, with the numbers" bash -c '[[ "$1" == *"over the cloud budget"* && "$1" == *"\$0.18 for this run (small, 75 min)"* && "$1" == *"CLOUD_BUDGET \$0.10"* ]]' _ "$out"
+check "  nothing was created or booked" is "$(nclouds) $(nlines) $(nrecs)" "0 0 0"
+ap local set CLOUD_BUDGET 0 >/dev/null
+check "budget 0: the included sandbox costs nothing and runs" matches "$(crun true --type included)" '^l-'
+fresh; ap local set CLOUD_BUDGET 5 >/dev/null
+
+# --- a job ---
+: > "$FAKE_SBX_DIR/calls.log"
+idc=$(echo "cloud work" | cstart --model opus)
+check "start: the line says cloud, and what it costs" bash -c 'grep -q "cloud sandbox (small) | opus | limit 1h | running" "$1" && grep -q "costs money" "$1" && grep -q "budget \$5.00" "$1"' _ "$T/c.err"
+check "create: type, hard end, no size, no folder" is "$(cat "$CD/ap-$idc/create-args")" "--name ap-$idc --type small --ttl 4500s --on-timeout stop claude"
+check "booked before: its price and its worst case" bash -c '[[ "$1" =~ ^$2\ small\ 140000\ [0-9]+\ 4500\ -$ ]]' _ "$(cat "$LEDGER")" "$idc"
+check "record: WHERE=cloud, the usual l- id" is "$(cget "$idc" WHERE) $(cget "$idc" TYPE) ${idc:0:2}" "cloud small l-"
+out=$(cwait "$idc")
+check "wait: done, with the result" bash -c '[[ "$1" == *": done | cloud"* && "$1" == *"did the thing"* ]]' _ "$out"
+check "the branch is in the repository" git cat-file -e "sandbox/agent/$idc:work.txt"
+check "sandbox stopped, booking ended" is "$(cstate "$idc") $(nopen) $(nlines)" "stopped 0 1"
+check "the token reached the agent, and no file in the sandbox" bash -c "grep -q 'oauth=cloudtok' '$(chome "$idc")/claude-args.log' && ! grep -rl cloudtok '$(chome "$idc")' | grep -v claude-args.log"
+check "  with --env-file on the launch only" bash -c 'grep -q -- "--env-file" "$1" && ! grep -- "--env-file" "$1" | grep -qv " launch 1$"' _ "$FAKE_SBX_DIR/calls.log"
+check "the instructions say cloud sandbox" grep -q "isolated cloud sandbox VM" "$(chome "$idc")/system-prompt.txt"
+nope "never a sandbox without a deadline" grep -q -- "--ttl none" "$FAKE_SBX_DIR/calls.log"
+nope "no --no-progress on a cloud exec, no run -d" grep -qE -- "--cloud.* (exec --no-progress|run -d)" "$FAKE_SBX_DIR/calls.log"
+: > "$FAKE_SBX_DIR/calls.log"
+ap result "$idc" >/dev/null; ap logs "$idc" >/dev/null; ap list >/dev/null 2>&1; ap status "$idc" >/dev/null; ap cloud >/dev/null; ap local >/dev/null; ap fetch "$idc" >/dev/null; ap stop "$idc" >/dev/null
+check "looking at a collected job starts nothing" is "$(nstarts) $(cstate "$idc")" "0 stopped"
+nope "  no exec at all" grep -q -- "--cloud --no-input exec" "$FAKE_SBX_DIR/calls.log"
+check "ap list: a section of its own" grep -q "^CLOUD JOBS" <<<"$(ap list 2>/dev/null)"
+check "ap cloud: account and month" bash -c '[[ "$1" == *"cloud access works"* && "$1" == *"Claude login: stored"* && "$1" == *"this month (UTC): spent \$0.0"* && "$1" == *"of \$5.00"* && "$1" == *"web console has the real balance"* ]]' _ "$(ap cloud)"
+
+# --- followups book a new period; the deadline never passes the booking ---
+: > "$FAKE_SBX_DIR/calls.log"
+go "$idc" 'sleep 1' --timeout 60 >/dev/null
+b=$(booked "$idc")
+check "followup with less time: what is left of the deadline is booked, as it can't be shortened" bash -c '(( $1 > 4300 && $1 <= 4500 ))' _ "$b"
+nope "  and not extended" grep -q " ttl +" "$FAKE_SBX_DIR/calls.log"
+check "  one start, stopped and ended again" is "$(nstarts) $(cstate "$idc") $(nopen) $(nlines)" "1 stopped 0 2"
+ap followup "$idc" --run 'sleep 4' --timeout 7200 >/dev/null 2>"$T/c.err"
+check "followup with more time: booked, then extended to just that" bash -c '[[ $1 == 8100 ]] && (( $2 <= 8100 && $2 > 8000 )) && grep -q " ttl +" "$3"' _ "$(booked "$idc")" "$(left_s "$idc")" "$FAKE_SBX_DIR/calls.log"
+cwait "$idc" >/dev/null
+s0=$(nstarts); n0=$(nlines)
+ap local set CLOUD_BUDGET 0.05 >/dev/null
+check "followup over budget: refused" grep -q "over the cloud budget" <<<"$(cerr ap followup "$idc" --run true)"
+check "  nothing started or booked" is "$(nstarts) $(nlines) $(cget "$idc" STATE)" "$s0 $n0 done"
+ap local set CLOUD_BUDGET 5 >/dev/null
+for t in garbage none nanos; do
+  check "followup, deadline unreadable ($t): refused" grep -q "could not read the deadline" <<<"$(FAKE_CLOUD_TTL=$t cerr ap followup "$idc" --run true)"
+done
+check "  nothing started or booked" is "$(nstarts) $(nlines)" "$s0 $n0"
+check "a resumed sandbox gets more time than left: over budget, it is stopped again" grep -q "over the cloud budget" <<<"$(FAKE_CLOUD_RESUME_TTL=200000 cerr ap followup "$idc" --run true)"
+check "  (stopped, booking ended, job as before)" is "$(cstate "$idc") $(nopen) $(cget "$idc" STATE)" "stopped 0 done"
+setleft "$idc" 30000
+ap followup "$idc" --run 'sleep 3' --timeout 60 >/dev/null 2>"$T/c.err" || cat "$T/c.err"
+check "  within budget, all of it is booked" bash -c '(( $1 > 29900 && $1 <= 30000 ))' _ "$(booked "$idc")"
+cwait "$idc" >/dev/null; setleft "$idc" 100
+check "the deadline can't be extended: refused, stopped" grep -q "could not extend" <<<"$(FAKE_CLOUD_EXTEND=fail cerr ap followup "$idc" --run true)"
+check "  (stopped, booking ended)" is "$(cstate "$idc") $(nopen)" "stopped 0"
+check "a followup that fails after the start stops the sandbox" grep -q "could not send the message" <<<"$(FAKE_SBX_EXEC_FAIL='tar -xf' cerr ap followup "$idc" --run true)"
+check "  (stopped, booking ended)" is "$(cstate "$idc") $(nopen)" "stopped 0"
+go "$idc" true >/dev/null
+check "a followup of claude continues" is "$(cget "$idc" STATE)" "done"
+ap delete "$idc" --remote-branch >/dev/null
+check "delete: sandbox and record go, the ledger stays" bash -c '[[ $1 == "0 0 0" ]] && (( $2 >= 5 ))' _ "$(nclouds) $(nrecs) $(nopen)" "$(nlines)"
+
+# --- a stop that sbx does not confirm ---
+for how in ignore stopping; do
+  fresh
+  export FAKE_CLOUD_STOP=$how
+  idu=$(cstart --run true); out=$(cwait "$idu")
+  check "stop not confirmed ($how): collected, with a warning" bash -c '[[ "$1" == *": done | cloud"* && "$1" == *"has not confirmed"* ]]' _ "$out"
+  check "  it stays booked in full" is "$(nopen) $(booked "$idu")" "1 4500"
+  check "  ap cloud counts it" grep -q "reserved \$0.18" <<<"$(ap cloud 2>/dev/null)"
+  check "  a followup is refused" grep -q "has not confirmed" <<<"$(cerr ap followup "$idu" --run true)"
+  unset FAKE_CLOUD_STOP
+  ap list >/dev/null 2>&1
+  check "  once sbx confirms it, the booking ends" is "$(cstate "$idu") $(nopen)" "stopped 0"
+done
+
+# --- answers that can't be read ---
+export FAKE_CLOUD_STOP=ignore; fresh; idu=$(crun true 2>/dev/null); unset FAKE_CLOUD_STOP
+for l in garbage fail; do
+  FAKE_CLOUD_LS=$l ap list >/dev/null 2>&1
+  check "unreadable list ($l): not taken for stopped or gone" is "$(nopen)" 1
+done
+FAKE_CLOUD_NOSUB=1 ap list >/dev/null 2>&1
+check "an empty list from an account without access: not taken for gone" is "$(nopen)" 1
+fresh
+check "no subscription: refused before anything" grep -q "Docker Sandboxes subscription" <<<"$(FAKE_CLOUD_NOSUB=1 cerr ap start --cloud --desc d --run true)"
+check "  (nothing booked)" is "$(nlines) $(nrecs)" "0 0"
+check "  ap cloud says so" grep -q "NOT usable.*subscription" <<<"$(FAKE_CLOUD_NOSUB=1 ap cloud 2>&1 | tr '\n' ' ')"
+for t in garbage none; do
+  fresh
+  check "a new sandbox whose deadline can't be read ($t): not used" grep -q "deadline ap can't read" <<<"$(FAKE_CLOUD_TTL=$t cerr ap start --cloud --desc d --run true)"
+  check "  removed, booking ended, no record" is "$(nclouds) $(nopen) $(nrecs)" "0 0 0"
+done
+fresh
+out=$(FAKE_CLOUD_LS=garbage cerr ap start --cloud --desc d --run true)
+check "a new sandbox the list doesn't show readably: not used" grep -q "does not show the new sandbox as running" <<<"$out"
+check "  not known to be gone: booking and record stay" is "$(nclouds) $(nopen) $(nrecs)" "0 1 1"
+idu=$(ls "$C"); check "  the record says so" grep -q "not sure that no sandbox is left" <<<"$(cget "$idu" REASON)"
+ap delete "$idu" >/dev/null
+check "  delete ends it once the list is readable" is "$(nopen) $(nrecs)" "0 0"
+
+# --- starts that fail or are killed ---
+fresh
+check "create fails: says why" grep -q "quota exceeded" <<<"$(FAKE_CLOUD_CREATE=fail cerr ap start --cloud --desc d --run true)"
+check "  booking ended, no record" is "$(nopen) $(nrecs) $(nlines)" "0 0 1"
+check "bootstrap fails: the sandbox is removed" bash -c '! FAKE_SBX_EXEC_FAIL=bootstrap.sh ap start --cloud --desc d --run true >/dev/null 2>&1'
+check "  (nothing left, booking ended)" is "$(nclouds) $(nopen) $(nrecs)" "0 0 0"
+killed() {   # SIGNAL WHOM(ap|group) MARKER [ap options]: a start in a process group of its own, killed at the marker
+  local sig=$1 whom=$2 mark=$3 p; shift 3
+  setsid ap start --cloud --desc k "$@" >"$T/k.out" 2>&1 </dev/null & p=$!
+  for _ in $(seq 100); do compgen -G "$mark" >/dev/null && break; sleep 0.1; done
+  if [[ $whom == group ]]; then kill -"$sig" -- "-$p"; else kill -"$sig" "$p"; fi
+  wait "$p" 2>/dev/null || true
+}
+fresh; rm -f "$CD/creating"
+FAKE_CLOUD_CREATE=slow killed TERM ap "$CD/creating" --run true
+check "killed while sbx creates, which finishes: removed" is "$(nclouds) $(nopen) $(nrecs)" "0 0 0"
+fresh; rm -f "$CD/creating"
+FAKE_CLOUD_CREATE=slow killed TERM group "$CD/creating" --run true
+check "killed with sbx while creating: the sandbox may still come, so it stays booked and on record" is "$(nopen) $(nrecs)" "1 1"
+check "  and ap says so" grep -q "not sure that the cloud sandbox" "$T/k.out"
+idu=$(ls "$C"); ap delete "$idu" >/dev/null
+check "  delete ends it" is "$(nopen) $(nrecs)" "0 0"
+fresh; echo 'touch ~/setting-up; sleep 20' > "$T/setup65.sh"
+killed KILL group "$CD/ap-*/home/agent/setting-up" --setup-file "$T/setup65.sh" --run true
+idu=$(ls "$C")
+check "kill -9 during the start: on record and booked" is "$(cget "$idu" STATE) $(nopen) $(cstate "$idu")" "starting 1 running"
+out=$(ap cloud)
+check "  ap cloud finds it, and stops it" is "$(cget "$idu" STATE) $(nopen) $(cstate "$idu")" "failed 0 stopped"
+check "  no orphan is reported for it" bash -c '[[ "$1" != *"NO RECORD"* ]]' _ "$out"
+ap delete "$idu" >/dev/null
+
+# --- the deadline stopped it before anyone looked ---
+fresh
+idt=$(cstart --run 'echo t > t.txt; git add t.txt; git commit -qm t'); ran "$idt" 1 done || true
+date +%s > "$CD/ap-$idt/expires"; back "$idt" 4600
+: > "$FAKE_SBX_DIR/calls.log"
+out=$(ap list 2>/dev/null)
+check "stopped by its deadline: list says it is not collected" grep -q "sandbox stopped, not collected: ap result $idt" <<<"$out"
+check "  the passed booking ended, in full" bash -c '[[ $1 == 0 ]] && (( $2 == 4500 ))' _ "$(nopen)" "$(booked "$idt")"
+ap logs "$idt" >/dev/null 2>&1; ap status "$idt" >/dev/null; ap cloud >/dev/null
+check "  list, logs, status, cloud start nothing" is "$(nstarts) $(cstate "$idt")" "0 stopped"
+nope "  (no exec)" grep -q -- "--cloud --no-input exec" "$FAKE_SBX_DIR/calls.log"
+ap local set CLOUD_BUDGET 0.19 >/dev/null
+rc=0; ap wait "$idt" --timeout 30 >/dev/null 2>"$T/c.err" || rc=$?
+check "  collecting needs a start of its own: over budget, refused" bash -c '[[ $1 == 2 && $2 == 0 ]] && grep -q "over the cloud budget" "$3"' _ "$rc" "$(nstarts)" "$T/c.err"
+ap local set CLOUD_BUDGET 5 >/dev/null
+out=$(cwait "$idt")
+check "  with budget: one start, collected, stopped again" bash -c '[[ "$1" == *": done | cloud"* && $2 == "1 stopped 0 2" ]]' _ "$out" "$(nstarts) $(cstate "$idt") $(nopen) $(nlines)"
+check "  its commit is here" git cat-file -e "sandbox/agent/$idt:t.txt"
+
+# --- suspended in the middle of a run: the limit counts wall time ---
+for over in yes no; do
+  fresh
+  idt=$(cstart --timeout 500 --run 'sleep 300'); ran "$idt" 1 running || true
+  echo stopped > "$CD/ap-$idt/state"; echo 900 > "$CD/ap-$idt/left"
+  [[ $over == no ]] || echo $(( $(date +%s) - 1000 )) > "$(chome "$idt")/job/runs/1/started"
+  p=$(cat "$(chome "$idt")/job/runs/1/pid"); cwait "$idt" >/dev/null
+  if [[ $over == yes ]]; then check "suspended past its limit: timed out" is "$(cget "$idt" STATE)" timed_out
+  else check "suspended within its limit: stopped, says interrupted" bash -c '[[ $1 == stopped && $2 == *interrupted*deadline* ]]' _ "$(cget "$idt" STATE)" "$(cget "$idt" REASON)"; fi
+  nope "  the process is gone" kill -0 "$p" 2>/dev/null
+  check "  sandbox stopped, booking ended" is "$(cstate "$idt") $(nopen)" "stopped 0"
+done
+
+# --- its booked time is up while it still runs ---
+fresh
+idt=$(cstart --run 'sleep 300'); ran "$idt" 1 running || true; back "$idt" 4450
+: > "$FAKE_SBX_DIR/calls.log"
+cwait "$idt" >/dev/null
+check "no exec this close to the deadline: stopped first" bash -c 'v=$(grep -oE -- "--no-input (stop|exec)" "$1"); [[ "$v" == "--no-input stop"* ]]' _ "$FAKE_SBX_DIR/calls.log"
+check "  then collected in a booked start" is "$(cget "$idt" STATE) $(cstate "$idt") $(nopen) $(nlines)" "stopped stopped 0 2"
+
+# --- stop, delete, a sandbox removed outside ap ---
+fresh
+idt=$(cstart --run 'sleep 300'); ran "$idt" 1 running || true
+check "one cloud job at a time" grep -q "1 cloud job(s) already running" <<<"$(cerr ap start --cloud --desc d --run true)"
+ap local setup >/dev/null; ap local set MEM_GB 1 >/dev/null
+idl=$(ap start --local --desc loc --run 'sleep 30' 2>"$T/c.err") || cat "$T/c.err"
+check "  a local job is counted on its own" matches "$idl" '^l-'
+ap stop "$idt" >/dev/null
+check "stop: collected, stopped, booking ended" is "$(cget "$idt" STATE) $(cstate "$idt") $(nopen)" "stopped stopped 0"
+ids=$(cstart --run 'sleep 300') || cat "$T/c.err"
+check "  and a running local job doesn't count for the cloud" matches "$ids" '^l-'
+ran "$ids" 1 running || true
+FAKE_SBX_EXEC_FAIL='run.sh stop' ap stop "$ids" >/dev/null 2>&1 || true
+check "stop that can't reach the run: the sandbox is stopped all the same" is "$(cstate "$ids") $(nopen)" "stopped 0"
+ap delete "$ids" >/dev/null 2>&1 || ap delete "$ids" --force >/dev/null
+ap delete "$idl" >/dev/null
+ap delete "$idt" >/dev/null
+idt=$(cstart --run 'sleep 300'); ran "$idt" 1 running || true
+check "delete of a running job" grep -q "deleted $idt" <<<"$(ap delete "$idt" 2>&1)"
+check "  (gone, booking ended)" is "$(nclouds) $(nopen)" "0 0"
+idt=$(crun true)
+check "rm not confirmed: not deleted" grep -q "not deleted" <<<"$(FAKE_CLOUD_RM=ignore cerr ap delete "$idt")"
+check "  (record stays)" test -f "$C/$idt/meta"
+ap delete "$idt" >/dev/null
+export FAKE_CLOUD_STOP=ignore FAKE_CLOUD_RM=fail
+idt=$(crun true 2>/dev/null)
+out=$(ap delete "$idt" --force 2>&1) || true
+unset FAKE_CLOUD_STOP FAKE_CLOUD_RM
+check "delete --force without rm: says how to remove it, stays booked" bash -c '[[ "$1" == *"sbx --cloud rm ap-$2"* && $3 == "0 1" ]]' _ "$out" "$idt" "$(nrecs) $(nopen)"
+out=$(ap cloud)
+check "  ap cloud shows it as a sandbox without a record" grep -q "ap-$idt | running | NO RECORD here.*sbx --cloud rm ap-$idt" <<<"$out"
+check "  and removes nothing" test -d "$CD/ap-$idt"
+rm -rf "$CD/ap-$idt"; ap cloud >/dev/null
+check "  gone for good: its booking ends" is "$(nopen)" 0
+mkdir -p "$CD/other"; echo running > "$CD/other/state"; echo small > "$CD/other/type"; echo $(( $(date +%s) + 999 )) > "$CD/other/expires"
+check "a sandbox that is not ap's: named, not counted" grep -q "other | running | not ap's" <<<"$(ap cloud)"
+rm -rf "$CD/other"
+idt=$(cstart --run 'sleep 300'); ran "$idt" 1 running || true; p=$(cat "$(chome "$idt")/job/runs/1/pid"); rm -rf "$CD/ap-$idt"; pkill -KILL -s "$p" || true
+ap list >/dev/null 2>&1
+check "removed outside ap: booking ended, the job says so" bash -c '[[ $1 == 0 ]] && grep -q "is gone" <<<"$2"' _ "$(nopen)" "$(cerr ap result "$idt")"
+ap delete "$idt" --force >/dev/null
+
+# --- GitHub secret and Codex login are the cloud's own ---
+echo g | sbx --cloud secret set github
+check "a GitHub secret in the cloud is refused" grep -q "push to GitHub as you" <<<"$(cerr ap start --cloud --desc d --run true)"
+sbx --cloud secret rm github; echo g | sbx --cloud secret set github sandbox:other
+check "  one of another sandbox only is not" matches "$(crun true)" '^l-'
+sbx --cloud secret rm github; fresh
+check "codex: no cloud login: says the command" grep -q "sbx --cloud secret set openai --oauth" <<<"$(echo x | ap start --cloud --harness codex --desc d 2>&1)"
+sbx --cloud secret set openai
+idx=$(echo "build it" | cstart --harness codex); out=$(cwait "$idx")
+check "codex in the cloud: done, on its own image" bash -c '[[ "$1" == *"codex did the thing"* && "$2" == *" codex" ]]' _ "$out" "$(cat "$CD/ap-$idx/create-args")"
+nope "  no Claude token for it" grep -q "env-file.*ap-$idx " "$FAKE_SBX_DIR/calls.log"
+ap delete "$idx" >/dev/null 2>&1 || ap delete "$idx" --force >/dev/null
+
+# --- prices, the ledger, months ---
+fresh; ap local set CLOUD_PRICES "small=1.00" >/dev/null
+idt=$(crun true)
+check "CLOUD_PRICES overrides" grep -q "^$idt small 1000000 " "$LEDGER"
+ap delete "$idt" >/dev/null; ap local set CLOUD_PRICES '' >/dev/null
+echo "garbage" >> "$LEDGER"
+check "a damaged ledger: nothing is started" grep -q "damaged" <<<"$(cerr ap start --cloud --desc d --run true)"
+check "  (no sandbox)" is "$(nclouds)" 0
+now=$(date +%s); m0=$(date -u -d "$(date -u +%Y-%m-01)" +%s); o=l-20200101-000000
+printf '%s\n' "$o-0001 small 140000 $((m0 - 100000)) 3600 $((m0 - 96400))" "$o-0002 small 140000 $((m0 - 100000)) 3600 -" \
+  "$o-0003 small 140000 $((m0 - 1800)) 3600 $((m0 + 1800))" "$o-0004 small 140000 $((now - 100)) 50 -" "$o-0005 small 140000 $now 3600 -" > "$LEDGER"
+check "month: last month's periods don't count, one reaching into this month does; a passed one is spent" grep -q "spent \$0.15 + reserved \$0.14 = \$0.29 of \$5.00" <<<"$(FAKE_CLOUD_LS=fail ap cloud)"
+rm -f "$LEDGER"
+cat > "$T/c65.sh" <<'EOS'
+set -euo pipefail
+die() { echo "$*" >&2; exit 2; }
+source "$1/client/local/ap-local.sh"
+case $2 in
+  book) c_book "l-20260101-000000-$3" small 3600 2>/dev/null ;;
+  time) c_time "$3" ;;
+  may) c_may_exec exec -i "ap-$3" bash ;;
+esac
+EOS
+ap local set CLOUD_BUDGET 0.70 >/dev/null
+pids=(); for i in $(seq 12); do bash "$T/c65.sh" "$ROOT" book "$(printf '%04x' "$i")" & pids+=("$!"); done; for p in "${pids[@]}"; do wait "$p" || true; done
+check "12 bookings at once, room for 5: exactly 5" is "$(nlines)" 5
+ap local set CLOUD_BUDGET 5 >/dev/null; fresh
+ap start --cloud --desc a --run 'sleep 5' >/dev/null 2>&1 & p1=$!; ap start --cloud --desc b --run 'sleep 5' >/dev/null 2>&1 & p2=$!
+r=0; wait "$p1" || r=$((r + 1)); wait "$p2" || r=$((r + 1))
+check "two starts at once: one job" is "$r $(nclouds) $(nlines)" "1 1 1"
+idt=$(ls "$C"); ap delete "$idt" >/dev/null
+for t in 1970-01-01T00:00:00Z 2024-02-29T23:59:59Z 2026-12-31T23:59:59.999Z 2027-03-01T00:00:00+02:00 2100-03-01T12:30:00-05:30; do
+  check "time: $t" is "$(bash "$T/c65.sh" "$ROOT" time "$t")" "$(date -u -d "$t" +%s)"
+done
+nope "no booking, no exec" bash "$T/c65.sh" "$ROOT" may l-20260101-000000-ffff
+unset AGENT_POOL_LOCAL_DIR AGENT_POOL_LOCAL_POLL AGENT_POOL_CLOUD_POLL; cd "$T/proj"
 
 echo "99. test cleanup only kills this run's runners"
 ( exec -a "agentctl _run j-20260101-000000-dead" sleep 300 ) & decoy=$!

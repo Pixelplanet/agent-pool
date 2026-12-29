@@ -8,8 +8,99 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 echo "sbx $*" >> "$FAKE_SBX_DIR/calls.log"
 
 # Global flags before the command (sbx --no-input create ...).
-while [[ "${1:-}" == --no-input ]]; do shift; done
+cloud=""
+while [[ "${1:-}" == --no-input || "${1:-}" == --cloud ]]; do [[ "$1" != --cloud ]] || cloud=1; shift; done
 cmd=$1; shift
+
+# --- cloud sandboxes (sbx --cloud): a store of their own, $FAKE_SBX_DIR.cloud/NAME/{state,expires,left,type,home} ---
+# Switches for tests:  FAKE_CLOUD_NOSUB=1      no subscription: commands fail, `ls --json` still prints []
+#   FAKE_CLOUD_LS=garbage|fail   FAKE_CLOUD_TTL=garbage|none|nanos   FAKE_CLOUD_EXTEND=fail
+#   FAKE_CLOUD_STOP=ignore|stopping|fail     FAKE_CLOUD_RM=ignore|fail
+#   FAKE_CLOUD_CREATE=fail|slow  (slow: waits $FAKE_CLOUD_SLOW seconds, then creates)
+#   FAKE_CLOUD_RESUME_TTL=N      a resumed sandbox gets N seconds, not what was left
+# Every start of a stopped sandbox is written to $FAKE_SBX_DIR.cloud/starts.
+CD="$FAKE_SBX_DIR.cloud"
+rfc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%S.123456789Z; }
+c_expire() {   # NAME: its deadline passed: stopped, nothing left
+  local b="$CD/$1"
+  [[ "$(cat "$b/state" 2>/dev/null)" == running ]] && (( $(date +%s) >= $(cat "$b/expires") )) || return 0
+  echo stopped > "$b/state"; echo 0 > "$b/left"
+}
+if [[ -n "$cloud" ]]; then
+  mkdir -p "$CD"
+  nosub() { [[ -z "${FAKE_CLOUD_NOSUB:-}" ]] || { echo "error: Cloud sandboxes require a Docker Agentic Platform subscription" >&2; exit 1; }; }
+  case $cmd in
+    ls)
+      case ${FAKE_CLOUD_LS:-} in garbage) echo '<html>502 bad gateway'; exit 0;; fail) echo "error: request failed" >&2; exit 1;; esac
+      [[ -z "${FAKE_CLOUD_NOSUB:-}" ]] || { echo '[]'; exit 0; }
+      for d in "$CD"/*/; do
+        [[ -f "$d/state" ]] || continue
+        n=$(basename "$d"); c_expire "$n"
+        jq -n --arg n "$n" --arg s "$(cat "$d/state")" --arg t "$(cat "$d/type")" \
+          '{id: "sbx_01\($n)", name: $n, template: {name: "claude"}, status: $s, type: $t, ports: [{port: 80, url: "https://x.example"}]}'
+      done | jq -s .;;
+    create)
+      nosub
+      printf '%s\n' "$*" > "$CD/create-args"
+      name="" type="" ttl="" timeout="" agent=""
+      while (($#)); do case $1 in
+        --name) name=$2; shift 2;; --type) type=$2; shift 2;; --ttl) ttl=$2; shift 2;; --on-timeout) timeout=$2; shift 2;; -e) shift 2;;
+        --cpus|--memory|--skills|/*|.) echo "error: $1 is not available with --cloud" >&2; exit 1;; -*) echo "error: unknown flag $1" >&2; exit 1;; *) agent=$1; shift;; esac; done
+      [[ -n "$name" && -n "$type" && "$ttl" =~ ^([0-9]+)s$ && "$timeout" == stop && -n "$agent" ]] || { echo "error: fake: bad create (name=$name type=$type ttl=$ttl on-timeout=$timeout)" >&2; exit 1; }
+      [[ ${FAKE_CLOUD_CREATE:-} != fail ]] || { echo "error: quota exceeded" >&2; exit 1; }
+      [[ ${FAKE_CLOUD_CREATE:-} != slow ]] || { echo "$name" > "$CD/creating"; sleep "${FAKE_CLOUD_SLOW:-3}"; }
+      b="$CD/$name"; [[ ! -d "$b" ]] || { echo "error: name in use" >&2; exit 1; }
+      mkdir -p "$b/home/agent"; echo running > "$b/state"; echo "$type" > "$b/type"; echo "$agent" > "$b/agent"
+      echo $(( $(date +%s) + ${ttl%s} )) > "$b/expires"
+      printf '%s\n' "--name $name --type $type --ttl $ttl --on-timeout $timeout $agent" > "$b/create-args"
+      echo "sbx_01$name";;
+    ttl)
+      nosub
+      ext=""; [[ "${1:-}" != +* ]] || { ext=${1#+}; shift; }
+      name=$1; b="$CD/$name"; [[ -d "$b" ]] || { echo "error: sandbox not found" >&2; exit 1; }
+      c_expire "$name"
+      if [[ -n "$ext" ]]; then
+        [[ ${FAKE_CLOUD_EXTEND:-} != fail && "$(cat "$b/state")" == running && "$ext" =~ ^([0-9]+)s$ ]] || { echo "error: cannot extend past the maximum" >&2; exit 1; }
+        echo $(( $(cat "$b/expires") + ${ext%s} )) > "$b/expires"; exit 0
+      fi
+      case ${FAKE_CLOUD_TTL:-} in
+        garbage) echo "expires in a while";;
+        none) echo '{"no_deadline": true, "expires_at": ""}';;
+        nanos) echo '{"remaining": 5000000000}';;
+        *) paused=false; [[ "$(cat "$b/state")" == running ]] || paused=true
+           jq -n --arg e "$(rfc "$(cat "$b/expires")")" --argjson p $paused '{sandbox_id: "sbx_01", expires_at: $e, on_timeout: "stop", ttl_paused: $p, stopped: $p, no_deadline: false}';;
+      esac;;
+    stop)
+      nosub
+      case ${FAKE_CLOUD_STOP:-} in fail) echo "error: request failed" >&2; exit 1;; ignore) exit 0;; esac
+      for n in "$@"; do
+        b="$CD/$n"; [[ -d "$b" ]] || { echo "error: sandbox not found" >&2; exit 1; }
+        c_expire "$n"
+        [[ ${FAKE_CLOUD_STOP:-} != stopping ]] || { echo stopping > "$b/state"; continue; }
+        if [[ "$(cat "$b/state")" != stopped ]]; then
+          left=$(( $(cat "$b/expires") - $(date +%s) )); (( left > 0 )) || left=0
+          echo "$left" > "$b/left"; echo stopped > "$b/state"
+        fi
+      done;;
+    rm)
+      nosub
+      [[ "$1" == --force ]] || { echo "error: fake: rm needs --force here" >&2; exit 1; }; shift
+      case ${FAKE_CLOUD_RM:-} in fail) echo "error: request failed" >&2; exit 1;; ignore) exit 0;; esac
+      for n in "$@"; do [[ "$n" != --all && -d "$CD/$n" ]] || { echo "error: sandbox not found" >&2; exit 1; }; rm -rf "${CD:?}/$n"; done;;
+    secret)
+      nosub
+      touch "$CD/secrets"
+      case $1 in
+        set) [[ "$2" == openai ]] || cat >/dev/null; echo "$2 ${3:-global}" >> "$CD/secrets";;
+        rm) grep -v "^$2 " "$CD/secrets" > "$CD/secrets.tmp" || true; mv "$CD/secrets.tmp" "$CD/secrets";;
+        ls) while read -r n scope; do jq -cn --arg n "$n" --arg s "$scope" '{scope: $s, type: "service", name: $n, secret: (if $n == "openai" then "(oauth configured)" else "(stored)" end)}'; done < "$CD/secrets" | jq -s '{secrets: ., custom_secrets: []}';;
+      esac;;
+    exec) ;;
+    *) echo "fake sbx: unsupported --cloud $cmd" >&2; exit 1;;
+  esac
+  [[ $cmd == exec ]] || exit 0
+fi
+
 case $cmd in
   create)
     name="" cpus=0 mem=0 agent="" raw_args="$*"; while (($#)); do case $1 in
@@ -23,9 +114,19 @@ case $cmd in
     printf '%s\n' "$raw_args" > "$FAKE_SBX_DIR/$name/create-args";;
   exec)
     envs=(); wd=""
+    [[ -z "$cloud" || " $* " != *" --no-progress "* && " $* " != *" --user "* ]] || { echo "error: not supported with --cloud" >&2; exit 125; }
     while [[ $1 == -* ]]; do case $1 in -e) envs+=("$2"); shift 2;; -w) wd=$2; shift 2;; --env-file) while IFS= read -r l; do [[ -z "$l" ]] || envs+=("$l"); done < "$2"; shift 2;; -i|-t|-it) shift;; *) shift;; esac; done
     name=$1; shift
-    root="$FAKE_SBX_DIR/$name"; [[ -d "$root" ]] || { echo "no such sandbox" >&2; exit 125; }
+    root="$FAKE_SBX_DIR/$name"; [[ -z "$cloud" ]] || root="$CD/$name"
+    [[ -d "$root" ]] || { echo "no such sandbox" >&2; exit 125; }
+    if [[ -n "$cloud" ]]; then
+      [[ -z "${FAKE_CLOUD_NOSUB:-}" ]] || exit 125
+      c_expire "$name"
+      if [[ "$(cat "$root/state")" != running ]]; then   # as in real sbx: exec starts a stopped sandbox
+        left=${FAKE_CLOUD_RESUME_TTL:-$(cat "$root/left" 2>/dev/null || echo 0)}; (( left > 0 )) || left=5
+        echo $(( $(date +%s) + left )) > "$root/expires"; echo "$name" >> "$CD/starts"
+      fi
+    fi
     echo running > "$root/state"
     args=(); for a in "$@"; do args+=("${a//\/home\/agent/$root/home/agent}"); done
     [[ -n "$wd" ]] && cd "${wd//\/home\/agent/$root/home/agent}"
