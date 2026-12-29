@@ -59,7 +59,7 @@ terminal it prints it) and never sees what you type. A start without the login i
 | `agy` | a scratch sandbox with the kit: Google sign-in in your browser | the CLI's own; `AGY_MODEL` | `low` … `max` | sbx's `shell` agent with the kit `kits/antigravity-mixin`; `AGY_KIT` |
 
 - **Secrets** stay in `sbx`'s proxy: the sandbox sees placeholders. `ap` hands no `OPENAI_*`, `CODEX_API_KEY`,
-  `MISTRAL_*`, `GEMINI_API_KEY` or `GOOGLE_API_KEY` variable of your computer to `sbx`, and the Claude token goes into
+  `MISTRAL_*`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY` variable of your computer to `sbx`, and the Claude token goes into
   Claude jobs only.
 - **Codex:** never store an OpenAI API key (`sbx secret set openai` without `--oauth`): it bills your API account.
   `ap` warns when the stored secret doesn't look like a ChatGPT login. A model may accept fewer levels than listed.

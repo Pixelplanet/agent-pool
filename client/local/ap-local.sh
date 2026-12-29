@@ -22,7 +22,7 @@ L_VIBE_TEMPLATE=ghcr.io/pixelplanet/vibe-image@sha256:1e3d564b5126798a597bfc069d
 # Keys of this computer are never handed to sbx: it could pass them on, and an API key would pay instead
 # of the login. (A Claude job gets its token from claude.env.)
 L_NOKEYS=()
-for L_V in $(compgen -e); do case $L_V in OPENAI_*|MISTRAL_*|GEMINI_API_KEY|GOOGLE_API_KEY|CODEX_API_KEY|CLAUDE_CODE_OAUTH_TOKEN) L_NOKEYS+=(-u "$L_V");; esac; done
+for L_V in $(compgen -e); do case $L_V in OPENAI_*|MISTRAL_*|ANTHROPIC_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|CODEX_API_KEY|CLAUDE_CODE_OAUTH_TOKEN) L_NOKEYS+=(-u "$L_V");; esac; done
 l_windows() { case "$(uname -s 2>/dev/null)" in MSYS*|MINGW*|CYGWIN*) return 0;; esac; return 1; }
 l_native() { if l_windows; then cygpath -w "$1"; else printf '%s\n' "$1"; fi; }
 l_conf() { local v=""; [[ ! -f "$L_CONF" ]] || v=$(sed -n "s/^$1=//p" "$L_CONF" | tail -1 | tr -d '\r'); printf '%s\n' "${v:-${2:-}}"; }

@@ -3911,7 +3911,7 @@ cmd_history() {
   jq -r --argjson n "$(now)" '
     def age: ($n - .) | if . < 60 then "\(.)s" elif . < 3600 then "\(./60|floor)m" elif . < 172800 then "\(./3600|floor)h" else "\(./86400|floor)d" end;
     def short: sub("^claude-"; "");
-    (["ID","STATUS","REPO","PROFILE","MODEL","RUNS","COST","ENDED","CHAIN/STEP"] | @tsv),
+    (["ID","STATUS","REPO","PROFILE","MODEL","RUNS","COST","ENDED","FLOW/STEP"] | @tsv),
     (.[] |
       (((.run_log // []) | if length > 0 then (last | .model_used // .model_requested) else null end) // .model // "default" | short) as $m
       | (if .chain and .step then "\(.chain_name // .chain)/\(.step)" elif .step then .step else (.label // "-") end) as $cs
@@ -4394,7 +4394,7 @@ chain_status() {
   local c="$CHAINS/$cid.json" out
   out=$(chain_status_json "$cid")
   if [[ "${1:-}" == --json ]]; then echo "$out"; return; fi
-  jq -r '"chain \(.id)" + (if .name then " (\(.name))" else "" end) + " | owner \(.owner) | repo \(.repo)"
+  jq -r '"flow \(.id)" + (if .name then " (\(.name))" else "" end) + " | owner \(.owner) | repo \(.repo)"
     + (if .description then "\ndescription: \(.description)" else "" end)' <<<"$out"
   jq -r "$FMT_N"'
     def gib: . / 1024 * 10 | round / 10 | tostring;
@@ -4518,7 +4518,7 @@ chain_report() {
   local cid=${1:-} out; need_chain "$cid"
   out=$(chain_report_json "$cid")
   if [[ "${2:-}" == --json ]]; then echo "$out"; return; fi
-  jq -r '"chain \(.id)" + (if .name then " (\(.name))" else "" end) + " | \(.repo)"' <<<"$out"
+  jq -r '"flow \(.id)" + (if .name then " (\(.name))" else "" end) + " | \(.repo)"' <<<"$out"
   jq -r "$FMT_N"'
     def t: if . == null then "-" else strflocaltime("%H:%M") end;
     def mins: if . == null then "-" else (. / 60 | round | tostring) end;
@@ -4780,7 +4780,7 @@ chain_list() {
   local owner=""; [[ "${1:-}" == --mine ]] && owner=${CALLER:-local}
   local fs=("$CHAINS"/*.json); ((${#fs[@]})) || { echo "(no flows)"; return; }
   jq -s -r --arg o "$owner" --argjson n "$(now)" '
-    (["CHAIN","NAME","OWNER","STEPS","AGE"] | @tsv),
+    (["FLOW","NAME","OWNER","STEPS","AGE"] | @tsv),
     (map(select($o == "" or .owner == $o)) | sort_by(.created_at)[]
       | [.id, (.name // "-"), .owner, (.steps | map(.name) | join(",")), "\(($n - .created_at) / 60 | floor)m"] | @tsv)' "${fs[@]}" | table
 }
