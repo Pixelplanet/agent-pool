@@ -243,7 +243,7 @@ l_cleanup() {
   trap '' INT TERM HUP   # a second Ctrl-C must not cut this short
   [[ -z "$C_LOCKED" ]] || c_unlock
   # A cloud sandbox that was started and got no run must not keep running.
-  if [[ -n "$L_WOKE" ]]; then l_mode cloud; c_stop "$L_WOKE" || true; fi
+  if [[ -n "$L_WOKE" ]]; then l_mode cloud; l_set "$L_WOKE" STARTREQ "$(c_now)" || true; c_stop "$L_WOKE" || true; fi
   for id in $L_HELD; do rm -f "${L_JOBS:?}/$id/.lock"; done
   if [[ -n "$L_NEW" ]]; then   # a start that did not get through leaves nothing behind
     if [[ -n "$L_NEW_CLOUD" ]]; then c_abandon "$L_NEW" || L_NEW=""
@@ -584,14 +584,17 @@ l_wait() {
   [[ "$(l_get "$id" STATE)" == "done" ]]
 }
 l_logs() {
-  local id=$1 tail=40 n; shift; n=$(l_get "$id" RUNS)
+  local id=$1 tail=40 n out; shift; n=$(l_get "$id" RUNS)
   while (($#)); do case $1 in --tail) tail=${2:-}; [[ "$tail" =~ ^[0-9]+$ ]] || die "logs: --tail N"; shift 2;; --run) n=${2:-}; [[ "$n" =~ ^[0-9]+$ ]] || die "logs: --run N"; shift 2;; *) die "logs: $1 is not available for local jobs";; esac; done
   l_jlock "$id" || exit 1   # its exec must not meet a sandbox another command has just stopped: it would start it
   l_refresh "$id" || true
-  if [[ -f "$L_JOBS/$id/log.$n.txt" ]]; then tail -n "$tail" "$L_JOBS/$id/log.$n.txt"
-  elif [[ "$(l_get "$id" STATE)" != running ]]; then echo "(no log of run $n)"
-  elif [[ -n "$L_CLOUD" && "$(c_state "$id")" != running ]]; then echo "(no log of run $n here yet: its sandbox is not running; ap result $id collects it)"
-  else l_run "$id" log "$n" "$tail" | l_clean; fi
+  # Printed without the lock: a pager would hold it.
+  if [[ -f "$L_JOBS/$id/log.$n.txt" ]]; then out=$(tail -n "$tail" "$L_JOBS/$id/log.$n.txt")
+  elif [[ "$(l_get "$id" STATE)" != running ]]; then out="(no log of run $n)"
+  elif [[ -n "$L_CLOUD" && "$(c_state "$id")" != running ]]; then out="(no log of run $n here yet: its sandbox is not running; ap result $id collects it)"
+  else out=$(l_run "$id" log "$n" "$tail" | l_clean); fi
+  l_junlock "$id"
+  [[ -z "$out" ]] || printf '%s\n' "$out"
 }
 l_fetch() {
   local id=$1 b; b="sandbox/agent/$id"; l_jlock "$id" || exit 1; l_refresh "$id" collect || true

@@ -5116,6 +5116,11 @@ idw=$(basename "$(dirname "$idw")"); ap status "$idw" >/dev/null 2>&1 || true; w
 out=$(ap wait "$idw" --timeout 60 2>&1 || true)
 check "a look during the launch doesn't take the job for one that never started" bash -c '[[ "$1" == *": done"* ]] && git cat-file -e "sandbox/agent/$2:slow.txt"' _ "$out" "$idw"
 ap delete "$idw" --remote-branch >/dev/null
+# --- a pager on `ap logs` doesn't hold the job ---
+idw=$(ap start --local --desc "long log" --run 'seq 60000' 2>/dev/null); ap wait "$idw" --timeout 60 >/dev/null || true
+{ ap logs "$idw" --tail 100000 2>/dev/null || true; } | { sleep 8; cat > "$T/long.log"; } & p=$!
+sleep 1; check "a pager on ap logs doesn't hold the job" timeout 5 "$ROOT/client/ap" delete "$idw"
+wait "$p" || true; check "  and all of it is shown" grep -qx 60000 "$T/long.log"
 # --- a repository without GitHub ---
 git remote remove origin
 idn=$(ap start --local --desc "no remote" --run 'git remote | wc -l' 2>/dev/null); out=$(ap wait "$idn" --timeout 60)
@@ -5477,6 +5482,18 @@ for _ in $(seq 100); do [[ "$(nopen)" == 0 ]] || break; sleep 0.1; done
 kill -KILL -- "-$p"; wait "$p" 2>/dev/null || true
 AGENT_POOL_CLOUD_SETTLE=120 ap list >/dev/null 2>&1 || true; AGENT_POOL_CLOUD_SETTLE=120 ap cloud >/dev/null 2>&1 || true
 check "killed before the restart shows: still booked for now" is "$(nopen) $(cstate "$idt")" "1 stopped"
+touch "$T/ls-once"; FAKE_CLOUD_LS_ONCE="$T/ls-once" AGENT_POOL_CLOUD_SETTLE=120 ap list >/dev/null 2>&1 || true
+check "  also when a look fails first" is "$(nopen) $([[ -e "$T/ls-once" ]] || echo looked)" "1 looked"
+sleep 2; AGENT_POOL_CLOUD_SETTLE=1 ap list >/dev/null 2>&1 || true
+check "  no longer once that time has passed" is "$(nopen)" 0
+# (a start that ap gave up on only now, though it was booked long ago)
+FAKE_CLOUD_RESUME_SLOW=30 setsid ap followup "$idt" --run true --timeout 60 >/dev/null 2>&1 </dev/null & p=$!
+for _ in $(seq 100); do [[ "$(nopen)" == 0 ]] || break; sleep 0.1; done
+kill -KILL -- "-$p"; wait "$p" 2>/dev/null || true
+echo "STARTREQ=$(( $(date +%s) + 100 ))" > "$T/sr"; grep -v '^STARTREQ=' "$C/$idt/meta" >> "$T/sr"; cp "$T/sr" "$C/$idt/meta"; sleep 2
+AGENT_POOL_CLOUD_SETTLE=1 ap list >/dev/null 2>&1 || true
+check "  the time counts from the last start request, not from the booking" is "$(nopen)" 1
+sed -i '/^STARTREQ=/d' "$C/$idt/meta"
 rm -rf "${C:?}/$idt/.lock"*; ap list >/dev/null 2>&1 || true
 check "  and no longer once that time has passed" is "$(nopen)" 0
 
@@ -5588,18 +5605,23 @@ old=2020-01-01T00:00:00.1234567Z
 img() { jq -cn --arg n "$1" --arg t "${2:-$old}" --argjson c "${3:-0}" '{containers: $c, created_at: $t, id: "sha256:\($n)", names: (if $n == "" then [] else [$n] end), size: null}'; }
 images() { { img docker.io/sbx/shell@sha256:a; img docker.io/library/sandbox-kit-assembled:x; img docker.io/library/sbx-kit-src@sha256:b
   img docker.io/sbx/claude:new "$(date -u +%Y-%m-%dT%H:%M:%S.5Z)"; img docker.io/sbx/codex:used "$old" 1; img ghcr.io/x/vibe-image@sha256:c
-  img docker.io/library/ubuntu:26.04; img ""; } | jq -s '{images: .}' > "$IM"; }
+  img docker.io/library/ubuntu:26.04; img ""; img docker.io/sbx/pinned@sha256:d; } | jq -s '{images: .}' > "$IM"; }
 names() { jq -r '[.images[].names[]] | sort | join(" ")' "$IM"; }
 images; before="$(vols)| $(names)"
 rc=0; FAKE_SBX_NO_VOLUMES=1 "$AC" gc >/dev/null 2>&1 || rc=$?
 check "an sbx without these commands: gc works and changes nothing" is "$rc $(vols)| $(names)" "0 $before"
 echo "IMAGE_TTL_DAYS=0" >> "$AGENT_POOL_CONFIG"; "$AC" gc >/dev/null
-check "IMAGE_TTL_DAYS=0 keeps all images" is "$(names | wc -w)" 7
+check "IMAGE_TTL_DAYS=0 keeps all images" is "$(names | wc -w)" 8
 sed -i '/^IMAGE_TTL_DAYS=0$/d' "$AGENT_POOL_CONFIG"
+echo "VIBE_SBX_TEMPLATE=sbx/pinned:1@sha256:d" >> "$AGENT_POOL_CONFIG"; UI="$T/state/unused-images.json"
 "$AC" gc >/dev/null
+check "an image is kept until gc has seen it unused for IMAGE_TTL_DAYS, however old it is" is "$(names | wc -w)" 8
+jq 'map_values(. - 8 * 86400) | .["docker.io/sbx/claude:new"] += 8 * 86400 | .["docker.io/sbx/codex:used"] = 1' "$UI" > "$UI.t" && mv "$UI.t" "$UI"
+"$AC" gc >/dev/null; sed -i '/^VIBE_SBX_TEMPLATE=sbx.pinned/d' "$AGENT_POOL_CONFIG"
+check "  one that is in use starts anew" jqq 'has("docker.io/sbx/codex:used") | not' "$UI"
 check "gc removes volumes of ap- sandboxes that are gone" test ! -e "$VD/sandbox-volume-gone"
 check "  and keeps those of jobs, of jobs being started, of listed sandboxes and of others" is "$(vols)" "sandbox-volume-k sandbox-volume-live sandbox-volume-mine sandbox-volume-starting "
-check "gc removes unused old images of Docker and sbx's own builds, and only those" is "$(names)" "docker.io/library/ubuntu:26.04 docker.io/sbx/claude:new docker.io/sbx/codex:used ghcr.io/x/vibe-image@sha256:c"
+check "gc removes unused old images of Docker and sbx's own builds, and only those, and none the config names" is "$(names)" "docker.io/library/ubuntu:26.04 docker.io/sbx/claude:new docker.io/sbx/codex:used docker.io/sbx/pinned@sha256:d ghcr.io/x/vibe-image@sha256:c"
 rm -rf "$J/j-20200101-000000-0001" "$FAKE_SBX_DIR/ap-live" "$FAKE_SBX_DIR/mine-running" "$VD" "$IM"
 "$AC" delete "$idk" >/dev/null
 

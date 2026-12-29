@@ -67,6 +67,7 @@ Billed by the second while a sandbox runs; a stopped one costs no compute. If Do
 - **A hard end.** Every sandbox is made with a deadline (`--ttl`, `--on-timeout stop`): run limit + 15 minutes. It holds
   if `ap` is killed or your computer is off. A followup extends it only as far as what is booked.
 - **A booking ends early only on proof:** sbx lists the sandbox as stopped, or `ap` removed a sandbox it had seen.
+  "Stopped" within 2 minutes of a start that `ap` could not follow is no proof: that start may still be on its way.
   "Not listed" is no proof (a create that is still on its way, another Docker account, removed by hand): the booking
   then stays until its deadline and is counted in full. An answer `ap` can't read completely counts as "don't know".
 - **One booking, one job.** `CLOUD_MAX_JOBS` counts open bookings, so also a sandbox whose stop is not confirmed or

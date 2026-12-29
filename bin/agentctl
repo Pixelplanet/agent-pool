@@ -214,18 +214,29 @@ sbx_rm_volumes() {
 # Part of gc: volumes of agent-pool sandboxes that are gone, and agent images no sandbox uses any more. Docker updates
 # those images often and sbx keeps every old one. Only images Docker publishes or sbx assembled itself; a needed one is pulled again.
 gc_sbx_storage() {
-  local vols live img
+  local vols live img seen
   vols=$(sbx_qt 30 volume ls --json </dev/null 2>/dev/null | jq -c '[.[]? | .sandbox_name | strings | select(startswith("ap-"))] | unique' 2>/dev/null) || vols=""
   if [[ -n "$vols" && "$vols" != "[]" ]] && live=$(sbx_qt 30 ls --json </dev/null 2>/dev/null | jq -ce 'if type == "array" then . else .sandboxes end | map(.name)' 2>/dev/null); then
     live=$(all_meta | jq -c --argjson l "$live" '$l + map(.sandbox // empty)') || return 0   # also those being created
     sbx_rm_volumes "$(jq -nc --argjson v "$vols" --argjson l "$live" '$v - $l')"
   fi
   (( IMAGE_TTL_DAYS > 0 )) || return 0
-  img=$(sbx_qt 60 df --json </dev/null 2>/dev/null | jq -r --argjson c "$(( $(now) - IMAGE_TTL_DAYS * 86400 ))" '
-    .images[]? | select(.containers == 0 and ((.created_at | sub("\\.[0-9]+"; "") | fromdateiso8601) < $c))
-    | select((.names | length) > 0 and all(.names[]; test("^docker\\.io/(sbx/|library/(sandbox-kit-assembled|sbx-kit-src)[:@])")))
-    | .names[]' 2>/dev/null) || return 0
-  while IFS= read -r img; do [[ -z "$img" ]] || sbx_qt 120 template rm "$img" >/dev/null 2>&1 </dev/null || true; done <<<"$img"
+  # "Unused since" is what gc itself saw, kept in unused-images.json: sbx knows only when an image was built.
+  # Images named in the config stay: a pinned one may not be there to pull again.
+  seen=$(cat "$STATE_DIR/unused-images.json" 2>/dev/null | jq -ce 'objects' 2>/dev/null) || seen='{}'
+  seen=$(sbx_qt 60 df --json </dev/null 2>/dev/null | jq -ce --argjson seen "$seen" --argjson now "$(now)" \
+    --arg keep "${SBX_TEMPLATE:-} $CODEX_SBX_TEMPLATE $VIBE_SBX_TEMPLATE $AGY_SBX_TEMPLATE" '
+    def norm: sub("^docker\\.io/"; "") | sub("^library/"; "") | sub(":[^:/@]+@"; "@");
+    ($keep | split(" ") | map(select(. != "") | norm)) as $k
+    | [.images[] | select(.containers == 0)
+       | select((.names | length) > 0 and all(.names[]; test("^docker\\.io/(sbx/|library/(sandbox-kit-assembled|sbx-kit-src)[:@])") and (norm | IN($k[]) | not)))
+       | .names[] | {key: ., value: ($seen[.] // $now)}] | from_entries' 2>/dev/null) || return 0
+  jq . <<<"$seen" > "$STATE_DIR/unused-images.json.tmp" && mv "$STATE_DIR/unused-images.json.tmp" "$STATE_DIR/unused-images.json" || return 0
+  img=$(jq -r --argjson c "$(( $(now) - IMAGE_TTL_DAYS * 86400 ))" 'to_entries[] | select(.value <= $c) | .key' <<<"$seen") || return 0
+  while IFS= read -r img; do
+    [[ -z "$img" ]] || { sbx_qt 60 df --json </dev/null 2>/dev/null | jq -e --arg n "$img" 'any(.images[]; .containers == 0 and (.names | index($n)))' >/dev/null 2>&1 || continue
+      sbx_qt 120 template rm "$img" >/dev/null 2>&1 </dev/null || true; }
+  done <<<"$img"
 }
 
 # ---------- validation ----------

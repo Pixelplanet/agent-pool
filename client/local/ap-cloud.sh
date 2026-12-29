@@ -243,16 +243,16 @@ c_confirm() {   # ID STATE...: wait until sbx says one of these
 # Seconds until its deadline; while paused, what is left when it runs again (counted from the stop, or earlier).
 # Never less than the truth: from a time of day, C_SKEW is added.
 c_ttl() {   # ID
-  local out v since p left
+  local out v since left
   out=$(l_sbx ttl "ap-$1" --json </dev/null 2>/dev/null) && out=$(c_json <<<"$out") || return 1
   ! grep -q $'\\.no_deadline\t=true$' <<<"$out" || return 1
   v=$(c_value "$out" remaining_seconds)
   if [[ "$v" =~ ^=([0-9]{1,9})$ ]]; then echo "${BASH_REMATCH[1]}"; return 0; fi
   v=$(c_value "$out" expires_at); left=$(c_time "${v#\"}") || return 1
   if grep -qE $'\\.(ttl_paused|stopped)\t=true$' <<<"$out"; then
-    # It stopped no earlier than ap asked it to, or than its last period began.
-    since=$(l_get "$1" CREATED); p=$(c_fold | grep "^$1 " | tail -1 | awk '{print $4}') || p=""
-    for v in "$p" "$(l_get "$1" STOPREQ)"; do [[ -z "$v" ]] || (( v <= ${since:-0} )) || since=$v; done
+    # It stopped no earlier than ap asked it to, or than ap last saw it run.
+    since=$(l_get "$1" CREATED)
+    for v in "$(l_get "$1" RANAT)" "$(l_get "$1" STOPREQ)"; do [[ -z "$v" ]] || (( v <= ${since:-0} )) || since=$v; done
   else since=$(c_now); fi
   left=$(( left - ${since:-0} )); (( left > 0 )) || left=0
   echo $(( left + C_SKEW ))
@@ -264,11 +264,13 @@ c_no_ttl() {   # ID
 
 # --- stop, start, remove ---
 # ID is listed as stopped. That ends its booking, unless it is so new that a start may still be on its way
-# (its ap was killed, the request wasn't): then it stays for now. A stop that ap asked for since counts at once.
+# (its ap was killed or gave up, the request wasn't): then it stays for now. STARTREQ: when ap last sent a start or
+# gave up on it. STOPREQ: ap saw it run since then, and stopped it; that counts at once.
 c_seen_stopped() {
   local o start req; o=$(c_open "$1") || return 0
-  read -r start _ <<<"$o"; req=$(l_get "$1" STOPREQ)
-  (( $(c_now) - start >= ${AGENT_POOL_CLOUD_SETTLE:-120} || ${req:-0} >= start )) || return 0
+  read -r start _ <<<"$o"; req=$(l_get "$1" STARTREQ)
+  [[ -z "$req" ]] || (( req <= start )) || start=$req
+  [[ -n "$(l_get "$1" STOPREQ)" ]] || (( $(c_now) - start >= ${AGENT_POOL_CLOUD_SETTLE:-120} )) || return 0
   c_close "$1"
 }
 c_stop() {   # ID: stop its sandbox. 0: its booking has ended.
@@ -279,7 +281,9 @@ c_stop() {   # ID: stop its sandbox. 0: its booking has ended.
     *) [[ "$s" != running || ! -f "$L_JOBS/$id/meta" ]] || l_set "$id" STOPREQ "$(c_now)"
        l_sbx stop "ap-$id" >/dev/null 2>&1 </dev/null || true
        c_confirm "$id" stopped || { echo "ap: WARNING: sbx has not confirmed that the cloud sandbox of $id stopped. It stays booked in full, and ends at its
-ap: deadline at the latest. Check: ap cloud   (by hand: sbx --cloud stop ap-$id)" >&2; return 1; };;
+ap: deadline at the latest. Check: ap cloud   (by hand: sbx --cloud stop ap-$id)" >&2; return 1; }
+       # (never seen running: the stop may have met a sandbox that had not started yet)
+       [[ "$s" != unknown ]] || { c_seen_stopped "$id" && ! c_open "$id" >/dev/null; return; };;
   esac
   c_close "$id"
 }
@@ -308,12 +312,16 @@ c_wake() {   # ID NEED [COMMAND...]
   left=$(c_ttl "$id") || { c_no_ttl "$id"; return 1; }
   # (a restart may give it sbx's default, and takes a while)
   most=$(( left > need ? left : need )); (( most >= C_RESTART )) || most=$C_RESTART
-  l_set "$id" STOPREQ ""   # an earlier stop says nothing about this start
+  # An earlier stop says nothing about this start, only that the sandbox ran until then.
+  start=$(l_get "$id" STOPREQ); [[ -z "$start" ]] || l_set "$id" RANAT "$start"
+  l_set "$id" STOPREQ "" STARTREQ "$(c_now)"
   c_book "$id" "$type" $((most + C_SKEW)) || return 1
   L_WOKE=$id; l_set "$id" ASLEEP ""
   read -r start _ <<<"$(c_open "$id")"
-  if ! "$@"; then echo "ap: could not start the cloud sandbox of $id" >&2
+  l_set "$id" STARTREQ "$(c_now)"
+  if ! "$@"; then l_set "$id" STARTREQ "$(c_now)"; echo "ap: could not start the cloud sandbox of $id" >&2
   elif ! left=$(c_ttl "$id"); then c_no_ttl "$id"
+  elif ! l_set "$id" RANAT "$(c_now)"; then :
   # (what is left counts from now: the seconds the start took are billed too)
   elif ! c_book "$id" "$type" $(( $(c_now) - start + (left > need ? left : need) )); then :
   elif (( left < need )) && ! l_sbx ttl "+$((need - left))s" "ap-$id" >/dev/null 2>&1 </dev/null; then echo "ap: could not extend the deadline of the cloud sandbox of $id" >&2

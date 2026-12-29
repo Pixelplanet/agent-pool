@@ -426,8 +426,8 @@ delete --remote-branch: first deletes agent/<id> on GitHub, from inside the job'
   job is kept so you can retry. gc never deletes remote branches.
 ```
 `gc` also frees what `sbx` keeps: data volumes of agent-pool sandboxes that are gone (a kit's, such as Vibe's), and
-agent images that no sandbox has used for `IMAGE_TTL_DAYS` (7; 0 keeps them). Only Docker's images and those `sbx`
-assembled from them; one that is needed again is downloaded again. `delete` removes a job's volumes right away.
+agent images that `gc` has found unused for `IMAGE_TTL_DAYS` (7; 0 keeps them). Only Docker's images and those `sbx`
+assembled from them, and none that the config names; one that is needed again is downloaded again. `delete` removes a job's volumes right away.
 `timed_out` means the run hit its limit. The worker knows its deadline; for limits of 40 min or
 more it gets a short wrap-up turn (`WRAPUP_SECS`, default 10 min) to commit, push and write
 result.md. Its commits and tokens are kept, and `ap followup` continues it.

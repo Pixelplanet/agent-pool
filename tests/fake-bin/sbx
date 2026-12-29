@@ -35,7 +35,8 @@ if [[ -n "$cloud" ]]; then
   mkdir -p "$CD"
   nosub() { [[ -z "${FAKE_CLOUD_NOSUB:-}" ]] || { echo "error: Cloud sandboxes require a Docker Agentic Platform subscription" >&2; exit 1; }; }
   case $cmd in
-    ls)
+    ls)   # FAKE_CLOUD_LS_ONCE=FILE: fails once if FILE is there
+      [[ -z "${FAKE_CLOUD_LS_ONCE:-}" || ! -e "$FAKE_CLOUD_LS_ONCE" ]] || { rm -f "$FAKE_CLOUD_LS_ONCE"; echo "error: request failed" >&2; exit 1; }
       case ${FAKE_CLOUD_LS:-} in
         garbage) echo '<html>502 bad gateway'; exit 0;; fail) echo "error: request failed" >&2; exit 1;;
         empty) echo '[]'; exit 0;; other) echo '[{"name": "their-box", "status": "running"}]'; exit 0;;
