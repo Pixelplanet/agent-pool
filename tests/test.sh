@@ -5031,6 +5031,9 @@ check "vibe: VIBE_TEMPLATE and VIBE_MODEL settings" bash -c '[[ "$1" == *" -t my
 ap delete "$idv" >/dev/null; ap local set VIBE_TEMPLATE '' >/dev/null; ap local set VIBE_MODEL '' >/dev/null
 
 # agy
+( cd "$ROOT/kits" && ap local set AGY_KIT antigravity-mixin >/dev/null )
+check "a relative AGY_KIT is stored as an absolute one" is "$(sed -n 's/^AGY_KIT=//p' "$AGENT_POOL_LOCAL_DIR/local.conf")" "$ROOT/kits/antigravity-mixin"
+ap local set AGY_KIT '' >/dev/null
 echo k | sbx secret set antigravity
 check "ap local: agy login stored" grep -q "agy login: stored" <<<"$(ap local)"
 ida=$(echo "build it" | ap start --local --harness agy --desc "agy work" 2>"$T/l.err")

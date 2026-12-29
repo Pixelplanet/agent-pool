@@ -625,7 +625,7 @@ l_cmd() {
            MODEL\ *) [[ "$2" =~ $L_MODEL_RE ]] || die "local set MODEL NAME";;
            CODEX_MODEL\ *|VIBE_MODEL\ *|AGY_MODEL\ *) [[ -z "${2:-}" || ( "$2" =~ $L_MODEL_RE && "$2" != *'['* ) ]] || die "local set $1 NAME ('' for the default)";;
            VIBE_TEMPLATE\ *) [[ -z "${2:-}" || "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]] || die "local set VIBE_TEMPLATE IMAGE ('' for the default)";;
-           AGY_KIT\ *) ;;
+           AGY_KIT\ *) [[ ! -d "${2:-}" ]] || set -- AGY_KIT "$(cd "$2" && pwd)";;
            *) die "local set MAX_JOBS|CPUS|MEM_GB|LIMIT|MODEL|CODEX_MODEL|VIBE_MODEL|AGY_MODEL|VIBE_TEMPLATE|AGY_KIT|ALLOW_GITHUB VALUE (storage: ap local setup --storage DIR)";; esac
          l_conf_set "$1" "${2:-}"; echo "$1=${2:-}";;
     *) die "local: status | setup [--storage DIR] | login [claude|codex|vibe|agy] | list | set KEY VALUE";;
