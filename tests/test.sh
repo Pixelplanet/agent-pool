@@ -5352,6 +5352,42 @@ check "  its commit is here" git cat-file -e "sandbox/agent/$idt:t.txt"
 fresh; idt=$(FAKE_CLOUD_TTL=time crun true) || idt=none
 check "a deadline as a time of day is understood too" is "$(cget "$idt" STATE)" "done"
 
+# --- Docker's hosted models: --provider docker ---
+fresh; ML="$AGENT_POOL_LOCAL_DIR/cloud-models.ledger"
+mrun() { echo "$1" | cerr0 ap start --cloud --provider docker --desc hosted "${@:2}"; }
+cerr0() { "$@" 2>"$T/c.err" || true; }
+check "hosted models are off without a budget" grep -q "hosted models are off" <<<"$(echo x | ap start --cloud --provider docker --desc d 2>&1 || true)"
+check "  and nothing is made" is "$(nclouds) $(nlines)" "0 0"
+ap local set CLOUD_MODEL_BUDGET 5 >/dev/null
+for a in "--local --provider docker" "--cloud --provider deepseek" "--cloud --provider docker --harness codex" "--cloud --provider docker --model gpt-9" "--cloud --provider docker --run true"; do
+  # shellcheck disable=SC2086
+  nope "refused: $a" bash -c 'echo x | ap start "$@" --desc d >/dev/null 2>&1' _ $a
+done
+mv "$AGENT_POOL_LOCAL_DIR/claude.env" "$T/claude.env.away"
+idh=$(mrun "hosted work"); out=$(cwait "$idh"); mv "$T/claude.env.away" "$AGENT_POOL_LOCAL_DIR/claude.env"
+check "hosted: done without a Claude login, on the default model" bash -c '[[ "$1" == *": done | cloud"* && "$1" == *"docker:glm-5.3-flash"* ]]' _ "$out"
+check "  the kit is used" is "$(cat "$CD/ap-$idh/create-args")" "--name ap-$idh --type small --ttl 4500s --on-timeout stop --kit docker/inference claude"
+check "  Docker's id goes to Claude Code, and no Claude token" bash -c 'grep -q "model=zai-org/glm-5.3-flash " "$1" && grep -q "oauth=none" "$1"' _ "$(chome "$idh")/claude-args.log"
+check "  cap booked first, then the real use, by ap's prices" is "$(cut -d' ' -f2,4,5 "$ML" | paste -sd, -)" "1 1000000 r,1 183695 s"
+check "  the result shows that cost, not Claude Code's" grep -q '| \$0.18 |' <<<"$out"
+FAKE_CLAUDE_MU='"zai-org/glm-5.3-flash":{"inputTokens":1121300,"outputTokens":85000,"cacheReadInputTokens":4100000}' \
+  ap followup "$idh" --message-file - <<<"more" >/dev/null 2>&1 || true; cwait "$idh" >/dev/null
+check "  a followup counts only what it added to the conversation" is "$(tail -1 "$ML" | cut -d' ' -f2,4,5)" "2 150000 s"
+FAKE_CLAUDE_MU='"some/other":{"inputTokens":1000000}' ap followup "$idh" --fresh --message-file - <<<"more" >/dev/null 2>&1 || true; cwait "$idh" >/dev/null
+check "  a model without a price counts as the dearest" is "$(tail -1 "$ML" | cut -d' ' -f2,4,5)" "3 2000000 s"
+check "ap cloud shows it" grep -q "this month spent \$2.34 + reserved \$0.00 of \$5.00, at most \$1 a run" <<<"$(ap cloud 2>&1)"
+ap local set CLOUD_MODEL_BUDGET 2.36 >/dev/null; s0=$(nstarts)
+check "budget used up: no new job, no followup" bash -c '[[ "$1" == *"over the budget"* && "$2" == *"over the budget"* ]]' _ "$(echo x | ap start --cloud --provider docker --desc d 2>&1 || true)" "$(echo x | ap followup "$idh" --message-file - 2>&1 || true)"
+check "  nothing started" is "$(nclouds) $(nstarts)" "1 $s0"
+ap local set CLOUD_MODEL_BUDGET 5 >/dev/null; ap delete "$idh" --remote-branch >/dev/null; rm -f "$ML"
+ap local set CLOUD_MODELS "glm-5.3-flash=zai-org/glm-5.3-flash=900/900/900" >/dev/null
+idh=$(mrun "SLEEP=60 dear"); t0=$SECONDS; out=$(cwait "$idh")
+check "at its cap the run ends" bash -c '[[ "$1" == *": stopped"* && "$1" == *"reached the cap"* ]] && (( $2 < 40 ))' _ "$out" "$((SECONDS - t0))"
+check "  the whole cap counts, the sandbox is stopped" is "$(tail -1 "$ML" | cut -d' ' -f2,4,5) $(cstate "$idh") $(nopen)" "1 1000000 r stopped 0"
+nope "a price ap can't read is refused" ap local set CLOUD_MODELS "x=y=1/2"
+echo garbage >> "$ML"; check "a damaged ledger: no hosted model" grep -q "damaged" <<<"$(echo x | ap start --cloud --provider docker --desc d 2>&1 || true)"
+rm -f "$ML"; ap local set CLOUD_MODELS '' >/dev/null; ap local set CLOUD_MODEL_BUDGET '' >/dev/null; ap delete "$idh" --remote-branch >/dev/null
+
 # --- suspended in the middle of a run: the limit counts wall time ---
 for over in yes no; do
   fresh

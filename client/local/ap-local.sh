@@ -210,10 +210,15 @@ l_collect() {   # with the job's lock held
               fi
             fi;;
   esac
+  if grep -qx 'COSTCAP=1' <<<"$sum"; then s=stopped; reason="reached the cap for Docker's hosted models (\$$(l_conf CLOUD_MODEL_RUN 1) a run, or what was left of the month); continue with ap followup"; fi
   if grep -qx 'REPO=gone' <<<"$sum"; then s=failed; reason="the repository in the sandbox is missing or was replaced; its commits could not be brought over"
   else l_pull "$id" || { echo "ap: could not get the branch of $id out of its sandbox yet" >&2; return 1; }; fi
   [[ -n "$L_CLOUD" ]] || l_sbx stop "ap-$id" >/dev/null 2>&1 </dev/null || true
   l_set "$id" STATE "$s" REASON "$reason" "${kv[@]}"
+  if [[ -n "$(l_get "$id" PROVIDER)" ]]; then   # (no report of the use: the whole cap stays counted)
+    v=$(sed -n 's/^SPENT=//p' <<<"$sum" | head -1); [[ "$reason" != "$L_NOT_STARTED" ]] || v=0
+    [[ ! "$v" =~ ^[0-9]{1,12}$ ]] || m_spent "$id" "$n" "$v" || true
+  fi
   # In the cloud the result is on record first: killed here, ap needs no paid start to read it. An
   # unconfirmed stop stays booked, and the next look tries it again.
   [[ -z "$L_CLOUD" ]] || c_stop "$id" || true
@@ -331,11 +336,12 @@ l_send() { tar -C "$2" -cf - . | l_sbx exec ${L_NP:+"$L_NP"} -i "ap-$1" bash -c 
 l_launch() {   # ID N KIND
   local e=()
   # The Claude token reaches only a Claude agent's process, and no file in the sandbox.
-  [[ "$3" == script || "$(l_harness "$1")" != claude ]] || e=(--env-file "$(l_native "$L_CLAUDE_ENV")")
+  # (With --provider docker it gets none: it would go to Docker's gateway.)
+  [[ "$3" == script || "$(l_harness "$1")" != claude || -n "$(l_get "$1" PROVIDER)" ]] || e=(--env-file "$(l_native "$L_CLAUDE_ENV")")
   l_exec ${e[@]+"${e[@]}"} "ap-$1" bash "$L_SB_JOB/run.sh" launch "$2"
 }
 # "MODEL" of a claude job, "HARNESS MODEL" of another (default: the CLI's own model).
-l_what() { local h m; h=$(l_harness "$1"); m=$(l_get "$1" MODEL); if [[ "$h" == claude ]]; then echo "$m"; else echo "$h ${m:-default}"; fi; }
+l_what() { local h m; h=$(l_harness "$1"); m=$(l_get "$1" MODEL); if [[ -n "$(l_get "$1" PROVIDER)" ]]; then echo "docker:$m"; elif [[ "$h" == claude ]]; then echo "$m"; else echo "$h ${m:-default}"; fi; }
 l_line() {
   local id=$1 what eff; what=$(l_what "$id"); eff=$(l_get "$id" EFFORT); eff=${eff:+/$eff}
   if [[ "$(l_get "$id" KIND)" == script ]]; then what=script; eff=""; fi
@@ -363,7 +369,7 @@ l_worker_file() { local r; r=$(l_files); if [[ -f "$r/$1" ]]; then echo "$r/$1";
 # Options shared by start and followup; sets O_*.
 l_opts() {
   local allow=$1; shift
-  O_DESC="" O_MODEL="" O_EFFORT="" O_LIMIT="" O_MSG=- O_KIND=agent O_RUN="" O_CPUS="" O_MEM="" O_SETUP="" O_UNTRACKED=false O_FRESH=0 O_HARNESS="" O_TYPE="" O_LOCAL=false O_CLOUD=false
+  O_DESC="" O_MODEL="" O_EFFORT="" O_LIMIT="" O_MSG=- O_KIND=agent O_RUN="" O_CPUS="" O_MEM="" O_SETUP="" O_UNTRACKED=false O_FRESH=0 O_HARNESS="" O_PROVIDER="" O_TYPE="" O_LOCAL=false O_CLOUD=false
   while (($#)); do
     case "$allow $1" in
       "start --local") O_LOCAL=true; shift; continue;;
@@ -379,6 +385,8 @@ l_opts() {
       "start --type") c_type_ok "$2" || die "--type: micro, small, medium, large, xl or included (got '$2')"; O_TYPE=$2;;
       "start --setup-file") O_SETUP=$2;; "start --cpus") O_CPUS=$2;; "start --mem") O_MEM=${2%[gG]};;
       "start --harness") case $2 in claude|codex|vibe|agy) O_HARNESS=$2;; *) die "--harness: claude, codex, vibe or agy (got '$2')";; esac;;
+      "start --provider") [[ "$2" == docker ]] || die "--provider: only docker (Docker's hosted models, with --cloud) here; the server's providers need a job on the server"; O_PROVIDER=$2;;
+      "followup --provider") die "a followup keeps its job's provider";;
       "followup --harness") die "a followup keeps its job's harness";;
       "start --profile") case $2 in review|small) O_CPUS=${O_CPUS:-1}; O_MEM=${O_MEM:-2};; medium) O_CPUS=${O_CPUS:-2}; O_MEM=${O_MEM:-4};;
                            large) O_CPUS=${O_CPUS:-4}; O_MEM=${O_MEM:-8};; *) die "start --local: profiles: small, medium, large (or --cpus N --mem GB)";; esac;;
@@ -408,8 +416,16 @@ l_message() {   # FILE: the brief or message
 l_start() {
   l_opts start "$@"
   git rev-parse --verify -q HEAD >/dev/null 2>&1 || die "run inside a git repository with at least one commit"
-  local h model limit cpus mem tmp id repo ut root sb gh out snap kit="" agent=() need=() type="" secs=0 t0 where=""
-  h=${O_HARNESS:-claude}; model=${O_MODEL:-$(l_model_default "$h")}
+  local h model limit cpus mem tmp id repo ut root sb gh out snap kit="" agent=() need=() type="" secs=0 t0 where="" cap="" mid ckit=()
+  h=${O_HARNESS:-claude}; model=${O_MODEL:-$(l_model_default "$h")}; mid=$model
+  if [[ -n "$O_PROVIDER" ]]; then
+    $O_CLOUD || die "--provider docker is for --cloud"
+    [[ "$h" == claude ]] || die "--provider docker runs with --harness claude only"
+    [[ "$O_KIND" != script ]] || die "--provider is for an agent, not for --run"
+    m_budget >/dev/null || exit 2
+    mid=$(m_model "${O_MODEL:-${M_MODELS%%=*}}") || exit 2
+    model=${mid%%=*}; mid=$(cut -d= -f2 <<<"$mid"); ckit=(--kit docker/inference)
+  fi
   l_check_agent "$h" "$model" "$O_EFFORT"
   if $O_CLOUD; then
     ! $O_LOCAL || die "--local or --cloud, not both"
@@ -430,8 +446,9 @@ l_start() {
   [[ "$(git rev-parse --is-shallow-repository)" != true ]] || die "this is a shallow clone, whose history can't be sent. Run first: git fetch --unshallow"
   l_init
   if [[ "$h" == agy ]]; then kit=$(l_agy_kit) || exit 2; fi
-  [[ "$O_KIND" == script || "$h" != claude ]] || l_check_login "$h"
+  [[ "$O_KIND" == script || "$h" != claude || -n "$O_PROVIDER" ]] || l_check_login "$h"
   l_lock; l_check_host
+  [[ -z "$O_PROVIDER" ]] || cap=$(m_cap) || exit 2
   [[ "$O_KIND" == script || "$h" == claude ]] || l_check_login "$h"   # asks sbx: after its checks
   l_room "" "$mem"
   ut=$(git ls-files --others --exclude-standard | sed -n 1,20p)
@@ -446,10 +463,11 @@ l_start() {
   snap=$(snapshot_commit "$O_UNTRACKED"); git update-ref "refs/agent-pool/local/$id" "$snap"
   git bundle create -q "$tmp/in/repo.bundle" "refs/agent-pool/local/$id" 2>/dev/null || die "could not pack the repository"
   cp "$(l_worker_file bootstrap.sh)" "$(l_worker_file git-guard.sh)" "$root/run.sh" "$tmp/in/"
-  l_run_files "$tmp/in" 1 "$id" "$O_KIND" "$limit" "$model" "$O_EFFORT" 0 "$tmp/brief.md" "$h"
+  l_run_files "$tmp/in" 1 "$id" "$O_KIND" "$limit" "$mid" "$O_EFFORT" 0 "$tmp/brief.md" "$h"
+  [[ -z "$cap" ]] || printf 'MAXCOST=%s\nPRICES=%s\n' "$cap" "$(m_prices)" >> "$tmp/in/runs/1/opts"
   l_set "$id" STATE starting STARTER "$(l_proc $$)" KIND "$O_KIND" DESC "${O_DESC:-$(grep -m1 '[^[:space:]]' "$tmp/brief.md" | cut -c1-100)}" LABEL "$(label)" REPO "$repo" GITDIR "$(l_gitdir)" \
     HARNESS "$h" MODEL "$model" EFFORT "$O_EFFORT" LIMIT "$limit" JOB_LIMIT "$limit" CPUS "$cpus" MEM "$mem" CREATED "$(date +%s)" RUNS 1
-  [[ -z "$where" ]] || l_set "$id" WHERE "$where" TYPE "$type"
+  [[ -z "$where" ]] || l_set "$id" WHERE "$where" TYPE "$type" PROVIDER "$O_PROVIDER"
   [[ "$O_KIND" == script ]] || l_set "$id" TALKED 1   # there is a conversation from now on
 
   if [[ -n "$where" ]]; then
@@ -457,7 +475,7 @@ l_start() {
     echo "ap: creating a cloud sandbox ($type) ..." >&2
     t0=$(date +%s)
     # --ttl: it stops by itself then, whatever happens here. No PATH: it only gets the bundle.
-    out=$(l_sbx create --name "$sb" --type "$type" --ttl "${secs}s" --on-timeout stop "$h" </dev/null 2>&1) \
+    out=$(l_sbx create --name "$sb" --type "$type" --ttl "${secs}s" --on-timeout stop ${ckit[@]+"${ckit[@]}"} "$h" </dev/null 2>&1) \
       || { L_REFUSED=1; die "could not create the cloud sandbox: $(tail -3 <<<"$out")"; }
     # Its deadline counts from when it was made: at the latest, from now.
     c_fix "$id" $(( $(date +%s) - t0 + secs )) || die "could not write the cloud ledger"
@@ -492,6 +510,7 @@ ap: (the agy kit is for linux/amd64 only)";; esac
   l_exec "$sb" touch "$L_SB_JOB/ready" || die "the sandbox does not answer"
   # On record as running before the launch: if its answer gets lost the agent may be at work, and nothing is removed.
   # With the job's lock: another ap that looks in between would take it for a run that never started.
+  [[ -z "$cap" ]] || m_book "$id" 1 "$cap" || die "not started"
   l_jlock "$id" || die "could not start the agent in the sandbox"
   l_set "$id" STATE running; L_NEW=""
   l_launch "$id" 1 "$O_KIND" || l_launched "$id" || { L_NEW=$id; die "could not start the agent in the sandbox"; }
@@ -511,7 +530,7 @@ l_launched() {   # ID: no good answer to a launch; the agent may run all the sam
 }
 
 l_followup() {
-  local id=$1 tmp n model effort limit kind h; shift
+  local id=$1 tmp n model effort limit kind h cap="" mid; shift
   l_opts followup "$@"; h=$(l_harness "$id"); l_check_agent "$h" "$O_MODEL" "$O_EFFORT"; l_init
   [[ -z "$L_CLOUD" ]] || { c_budget >/dev/null || exit 2; [[ -z "$O_LIMIT" ]] || c_check_limit "$O_LIMIT"; }
   l_lock; l_check_host; l_jlock "$id" || exit 1; l_refresh "$id" collect || exit 1
@@ -519,10 +538,15 @@ l_followup() {
   if [[ -n "$L_CLOUD" ]]; then ! c_open "$id" >/dev/null || die "sbx has not confirmed that the sandbox of $id stopped after its last run; try again later (ap cloud)"
   else l_exec "ap-$id" test -f "$L_SB_JOB/ready" || die "the sandbox of $id was never set up completely; delete it and start a new job"; fi
   tmp=$(mktemp -d); CLEAN_DIR=$tmp; mkdir "$tmp/in"; l_message "$tmp/msg.md"
-  [[ "$O_KIND" == script ]] || l_check_login "$h"
+  [[ "$O_KIND" == script || -n "$(l_get "$id" PROVIDER)" ]] || l_check_login "$h"
   l_room "$id" "$(l_get "$id" MEM)"
   n=$(( $(l_get "$id" RUNS) + 1 )); kind=$O_KIND
   model=${O_MODEL:-$(l_get "$id" MODEL)}; effort=${O_EFFORT:-$(l_get "$id" EFFORT)}; limit=${O_LIMIT:-$(l_get "$id" JOB_LIMIT)}   # one short run must not shorten all later ones
+  mid=$model
+  if [[ -n "$(l_get "$id" PROVIDER)" ]]; then
+    mid=$(m_model "$model") || exit 2; model=${mid%%=*}; mid=$(cut -d= -f2 <<<"$mid")
+    [[ "$kind" == script ]] || cap=$(m_cap) || exit 2
+  fi
   # Vibe takes model and thinking level for a new conversation only.
   if [[ "$h" == vibe && "$(l_get "$id" TALKED)" == 1 && ! ( "$kind" == agent && $O_FRESH == 1 ) ]]; then
     if [[ "$model" != "$(l_get "$id" MODEL)" || "$effort" != "$(l_get "$id" EFFORT)" ]]; then
@@ -536,13 +560,16 @@ l_followup() {
     [[ "$h" != codex && "$h" != agy ]] || printf 'This run may take %s. Earlier time limits no longer apply.\n' "$(l_hm "$limit")" >> "$tmp/msg.md"
     if [[ $O_FRESH == 1 && -s "$L_JOBS/$id/result.$((n - 1)).md" ]]; then { printf '\nThe previous run'"'"'s result.md, for context:\n\n'; cat "$L_JOBS/$id/result.$((n - 1)).md"; } >> "$tmp/msg.md"; fi
   fi
-  l_run_files "$tmp/in" "$n" "$id" "$kind" "$limit" "$model" "$effort" "$O_FRESH" "$tmp/msg.md" "$h"
+  [[ "$h" == claude ]] || mid=$model
+  l_run_files "$tmp/in" "$n" "$id" "$kind" "$limit" "$mid" "$effort" "$O_FRESH" "$tmp/msg.md" "$h"
+  [[ -z "$cap" ]] || printf 'MAXCOST=%s\nPRICES=%s\n' "$cap" "$(m_prices)" >> "$tmp/in/runs/$n/opts"
   if [[ -n "$L_CLOUD" ]]; then
     c_wake "$id" $((limit + C_MARGIN)) || exit 2
     l_exec "ap-$id" test -f "$L_SB_JOB/ready" || die "the sandbox of $id was never set up completely; delete it and start a new job"
   else l_sbx run -d --name "ap-$id" </dev/null >/dev/null 2>&1 || die "could not start the sandbox of $id"; fi
   # A followup that did not get started before may have left files of the same run number.
   l_exec "ap-$id" rm -rf "$L_SB_JOB/runs/$n" && l_send "$id" "$tmp/in" || die "could not send the message to the sandbox"
+  [[ -z "$cap" ]] || m_book "$id" "$n" "$cap" || die "not started"
   # Recorded before the launch: if ap is killed right after it, the run is still known.
   l_set "$id" STATE running RUNS "$n" KIND "$kind" MODEL "$model" EFFORT "$effort" LIMIT "$limit" REASON "" ${O_DESC:+DESC "$O_DESC"}
   [[ "$kind" == script ]] || l_set "$id" TALKED 1
@@ -765,7 +792,7 @@ l_cmd() {
   local sub=${1:-status}; shift || true
   case $sub in
     status) l_status;; setup) l_setup "$@";; login) l_login "$@";; list) l_list;; cloud) c_status "$@";;
-    set) [[ "${1:-}" != CLOUD_PRICES ]] || set -- CLOUD_PRICES "${*:2}"
+    set) case "${1:-}" in CLOUD_PRICES|CLOUD_MODELS) set -- "$1" "${*:2}";; esac
          case "${1:-} ${2:-}" in
            MAX_JOBS\ [1-9]|CPUS\ [1-9]|CPUS\ [1-9][0-9]|MEM_GB\ [1-9]|MEM_GB\ [1-9][0-9]) ;;
            ALLOW_GITHUB\ yes|ALLOW_GITHUB\ no) ;;
@@ -778,9 +805,12 @@ l_cmd() {
            CLOUD_TYPE\ *) [[ -z "${2:-}" ]] || c_type_ok "$2" || die "local set CLOUD_TYPE micro|small|medium|large|xl|included";;
            CLOUD_LIMIT\ *) [[ -z "${2:-}" ]] || c_check_limit "$2";;
            CLOUD_MAX_JOBS\ [1-9]) ;;
+           CLOUD_MODEL_BUDGET\ *) [[ -z "${2:-}" ]] || c_micro "$2" >/dev/null || die "local set CLOUD_MODEL_BUDGET DOLLARS (such as 5 or 2.50; '' turns Docker's hosted models off)";;
+           CLOUD_MODEL_RUN\ *) [[ -z "${2:-}" ]] || c_micro "$2" >/dev/null || die "local set CLOUD_MODEL_RUN DOLLARS (what one run may use; '' for 1)";;
+           CLOUD_MODELS\ *) local e; for e in ${2:-}; do m_model_ok "$e" || die "local set CLOUD_MODELS 'NAME=ID=INPUT/CACHED/OUTPUT ...', dollars per million tokens ('' for the built-in ones)"; done;;
            CLOUD_PRICES\ *) local p; for p in ${2:-}; do
                [[ "$p" == *=* ]] && c_type_ok "${p%%=*}" && c_micro "${p#*=}" >/dev/null || die "local set CLOUD_PRICES 'TYPE=DOLLARS_PER_HOUR ...' ('' for the built-in ones)"; done;;
-           *) die "local set MAX_JOBS|CPUS|MEM_GB|LIMIT|MODEL|CODEX_MODEL|VIBE_MODEL|AGY_MODEL|VIBE_TEMPLATE|AGY_KIT|ALLOW_GITHUB|CLOUD_BUDGET|CLOUD_TYPE|CLOUD_LIMIT|CLOUD_MAX_JOBS|CLOUD_PRICES VALUE (storage: ap local setup --storage DIR)";; esac
+           *) die "local set MAX_JOBS|CPUS|MEM_GB|LIMIT|MODEL|CODEX_MODEL|VIBE_MODEL|AGY_MODEL|VIBE_TEMPLATE|AGY_KIT|ALLOW_GITHUB|CLOUD_BUDGET|CLOUD_TYPE|CLOUD_LIMIT|CLOUD_MAX_JOBS|CLOUD_PRICES|CLOUD_MODEL_BUDGET|CLOUD_MODEL_RUN|CLOUD_MODELS VALUE (storage: ap local setup --storage DIR)";; esac
          l_conf_set "$1" "${2:-}"; echo "$1=${2:-}";;
     *) die "local: status | setup [--storage DIR] | login [claude|codex|vibe|agy] | list | cloud | set KEY VALUE";;
   esac

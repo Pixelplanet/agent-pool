@@ -6,7 +6,8 @@ the branch `sandbox/agent/ID` stay on your computer, and the job's id starts wit
 
 **It costs money, and your code is sent to Docker's servers.** When your Docker credit is used up, sandboxes keep
 running and Docker bills your account; there is no command that shows what is left. So `ap` has its own budget, and
-`--cloud` is off until you set it. Agents: use it only when the user asks for it.
+`--cloud` is off until you set it. Agents: the server comes first; when to use the cloud is in
+[AGENTS.md](AGENTS.md#cloud-sandboxes---cloud).
 
 ```bash
 ap local set CLOUD_BUDGET 5                                         # dollars a month; turns --cloud on
@@ -56,6 +57,35 @@ followups with `--fresh`), except:
 
 Billed by the second while a sandbox runs; a stopped one costs no compute. If Docker's prices change:
 `ap local set CLOUD_PRICES "small=0.15 xl=1.20"`.
+
+## Docker's hosted models
+Docker also serves open models, paid per token from an inference credit of its own (the sbx+ plan includes some each
+month). `--provider docker` runs Claude Code on one of them in a cloud sandbox. No other login is needed, and the job gets
+no Claude token.
+
+```bash
+ap local set CLOUD_MODEL_BUDGET 10      # dollars a month; turns --provider docker on
+ap start --cloud --provider docker --model glm-5.3-flash --type micro --desc "Fix the parser" --brief-file brief.md
+```
+
+| `--model` | input / cached input / output, dollars per million tokens (2026-12-29) |
+|---|---|
+| `glm-5.3-flash` (default) | 0.15 / 0.03 / 0.50 |
+| `deepseek-v4.1-flash` | 0.30 / 0.007 / 1.20 |
+| `glm-5.3` | 1.40 / 0.14 / 4.40 |
+| `kimi-k3.1-pro` | 2.00 / 0.20 / 10.00 |
+
+New model or price: `ap local set CLOUD_MODELS "glm-5.3-flash=zai-org/glm-5.3-flash=0.15/0.03/0.50"` (name, Docker's id,
+the three prices; several with a space between).
+
+- **The budget is separate** from `CLOUD_BUDGET`, which pays for the sandbox. Both must have room.
+- **Each run has a cap**, `CLOUD_MODEL_RUN` ($1), or what is left of the month if that is less. It is reserved before the
+  run. `ap` adds up the tokens while the agent works and ends the run at the cap; commits are kept. The last requests can
+  go a little over it.
+- After the run the tokens it reported are counted, at the prices above. A run that was stopped, timed out or hit its cap
+  reports none: then the whole cap counts.
+- Docker says that its models stop when the credit is used up. That doesn't hold if you turned on automatic top-ups in
+  Docker's console, and no command shows the balance.
 
 ## What the protection does
 - **Nothing without a budget.** Each start, and each followup, first writes its worst case (price × (run limit +

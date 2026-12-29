@@ -60,5 +60,6 @@ mu="\"${model:-claude-default-model}\":{\"inputTokens\":1300,\"outputTokens\":85
 if [[ $prompt == *SMALLTURN* ]]; then
   mu+=",\"${ANTHROPIC_DEFAULT_HAIKU_MODEL:-claude-haiku}\":{\"inputTokens\":20000,\"outputTokens\":10000,\"cacheReadInputTokens\":100000,\"cacheCreationInputTokens\":0,\"costUSD\":0.05}"
 fi
+[[ -z "${FAKE_CLAUDE_MU:-}" ]] || mu=$FAKE_CLAUDE_MU
 mus=",\"modelUsage\":{$mu}"; [[ $prompt == *NOMODELUSAGE* ]] && mus=""
 echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":3,\"duration_ms\":125000,\"total_cost_usd\":0.12,\"usage\":{\"input_tokens\":1300,\"output_tokens\":85000,\"cache_creation_input_tokens\":120000,\"cache_read_input_tokens\":4100000}$mus,\"session_id\":\"$sid\"}"

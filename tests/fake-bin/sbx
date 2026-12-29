@@ -56,9 +56,9 @@ if [[ -n "$cloud" ]]; then
     create)
       nosub
       printf '%s\n' "$*" > "$CD/create-args"
-      name="" type="" ttl="" timeout="" agent=""
+      name="" type="" ttl="" timeout="" agent="" kit=""
       while (($#)); do case $1 in
-        --name) name=$2; shift 2;; --type) type=$2; shift 2;; --ttl) ttl=$2; shift 2;; --on-timeout) timeout=$2; shift 2;; -e) shift 2;;
+        --name) name=$2; shift 2;; --type) type=$2; shift 2;; --ttl) ttl=$2; shift 2;; --on-timeout) timeout=$2; shift 2;; --kit) kit=" --kit $2"; shift 2;; -e) shift 2;;
         --cpus|--memory|--skills|/*|.) echo "error: $1 is not available with --cloud" >&2; exit 1;; -*) echo "error: unknown flag $1" >&2; exit 1;; *) agent=$1; shift;; esac; done
       [[ -n "$name" && -n "$type" && "$ttl" =~ ^([0-9]+)s$ && "$timeout" == stop && -n "$agent" ]] || { echo "error: fake: bad create (name=$name type=$type ttl=$ttl on-timeout=$timeout)" >&2; exit 1; }
       [[ ${FAKE_CLOUD_CREATE:-} != fail ]] || { echo "error: quota exceeded" >&2; exit 1; }
@@ -66,7 +66,7 @@ if [[ -n "$cloud" ]]; then
       b="$CD/$name"; [[ ! -d "$b" ]] || { echo "error: name in use" >&2; exit 1; }
       mkdir -p "$b/home/agent"; echo running > "$b/state"; echo "$type" > "$b/type"; echo "$agent" > "$b/agent"
       echo $(( $(date +%s) + ${ttl%s} )) > "$b/expires"; echo "${ttl%s}" > "$b/ttl"
-      printf '%s\n' "--name $name --type $type --ttl $ttl --on-timeout $timeout $agent" > "$b/create-args"
+      printf '%s\n' "--name $name --type $type --ttl $ttl --on-timeout $timeout$kit $agent" > "$b/create-args"
       [[ ${FAKE_CLOUD_CREATE:-} != lost ]] || { echo "error: connection reset" >&2; exit 1; }
       echo "sbx_01$name";;
     ttl)

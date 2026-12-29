@@ -11,6 +11,7 @@
 #  - an answer of sbx that isn't fully understood means "unknown": never stopped, gone or free.
 #
 # local.conf: CLOUD_BUDGET (none: off), CLOUD_TYPE (small), CLOUD_LIMIT (seconds, 3600), CLOUD_MAX_JOBS (1), CLOUD_PRICES
+#             CLOUD_MODEL_BUDGET (none: off), CLOUD_MODEL_RUN (dollars a run, 1), CLOUD_MODELS: see "Docker's hosted models"
 
 # A line: ID TYPE PRICE START SECONDS END|- . Only ever appended to, so nothing late can be put over newer
 # lines; of the lines with one ID and START (a period) the last one counts.
@@ -427,6 +428,76 @@ c_room() {   # ID: room for one more cloud job (not counting ID)? Counted by boo
   (( n < max )) || die "$n cloud job(s) already running or still booked:$busy (limit $max; ap local set CLOUD_MAX_JOBS N). Finish it first: ap wait ID (or ap stop ID); see: ap cloud"
 }
 
+# --- Docker's hosted models (--provider docker): paid per token, from a credit of their own ---
+# What a run will use is not known before. So each run gets a cap: it is booked before the run, and run.sh ends the
+# run when what it used reaches it. After the run the real use counts; without a final report of it (a run that was
+# stopped, timed out or hit the cap) the whole cap does.
+# A line: ID RUN YYYY-MM MICRODOLLARS r(eserved)|s(pent) . Only appended to; the last line of a run counts.
+M_LEDGER=$L_HOME/cloud-models.ledger
+# NAME=ID=INPUT/CACHED/OUTPUT, dollars per million tokens (docker.com/products/docker-sandboxes, 2026-12-29). The
+# first is the default. CLOUD_MODELS adds to these, or replaces them.
+M_MODELS="glm-5.3-flash=zai-org/glm-5.3-flash=0.15/0.03/0.50 deepseek-v4.1-flash=deepseek-ai/deepseek-v4.1-flash-1017=0.30/0.007/1.20
+glm-5.3=zai-org/glm-5.3=1.40/0.14/4.40 kimi-k3.1-pro=moonshotai/kimi-k3.1-pro=2.00/0.20/10.00"
+M_MIN=50000        # a run with a smaller cap is not worth starting
+m_model_ok() { [[ "$1" =~ ^[a-z0-9][a-z0-9._-]*=[A-Za-z0-9][A-Za-z0-9._/-]*=[0-9]{1,4}(\.[0-9]{1,6})?/[0-9]{1,4}(\.[0-9]{1,6})?/[0-9]{1,4}(\.[0-9]{1,6})?$ ]]; }
+m_model() {   # NAME or ID -> "NAME=ID=PRICES"
+  local e v=""
+  for e in $M_MODELS $(l_conf CLOUD_MODELS); do
+    m_model_ok "$e" || { echo "ap: CLOUD_MODELS in $L_CONF: not understood: $e" >&2; return 1; }
+    [[ "$1" != "${e%%=*}" && "$1" != "$(cut -d= -f2 <<<"$e")" ]] || v=$e
+  done
+  [[ -n "$v" ]] || { echo "ap: '$1' is not one of Docker's hosted models ap has a price for: $(m_names) (docs/CLOUD.md)" >&2; return 1; }
+  echo "$v"
+}
+m_names() { local e; for e in $M_MODELS $(l_conf CLOUD_MODELS); do echo "${e%%=*}"; done | awk '!s[$0]++' | paste -sd' ' -; }
+m_prices() { local e; for e in $M_MODELS $(l_conf CLOUD_MODELS); do echo "${e#*=}"; done | paste -sd' ' -; }   # ID=PRICES ...
+m_budget() {
+  local v; v=$(l_conf CLOUD_MODEL_BUDGET)
+  [[ -n "$v" ]] || { echo "ap: Docker's hosted models are off: they cost money per token.
+ap: To turn them on, set what ap may spend on them a month, in dollars: ap local set CLOUD_MODEL_BUDGET 5   (docs/CLOUD.md)" >&2; return 1; }
+  c_micro "$v" || { echo "ap: CLOUD_MODEL_BUDGET in $L_CONF is not an amount: $v" >&2; return 1; }
+}
+m_fold() { [[ ! -e "$M_LEDGER" ]] || awk '{ k = $1 " " $2; if (!(k in v)) o[++n] = k; v[k] = $0 } END { for (i = 1; i <= n; i++) print v[o[i]] }' "$M_LEDGER"; }
+m_sums() {   # "SPENT RESERVED" of this month (UTC)
+  local rc=0
+  if [[ -s "$M_LEDGER" ]]; then
+    grep -qvE '^l-[0-9]{8}-[0-9]{6}-[0-9a-f]+ [0-9]+ [0-9]{4}-[0-9]{2} [0-9]+ [rs]$' "$M_LEDGER" || rc=$?
+    [[ $rc == 1 ]] || { echo "ap: $M_LEDGER is damaged or unreadable; no hosted model is used until it is repaired" >&2; return 1; }
+  fi
+  m_fold | awk -v m="$(date -u +%Y-%m)" '$3 == m { if ($5 == "s") s += $4; else r += $4 } END { printf "%d %d\n", s, r }'
+}
+m_cap() {   # what the next run may use: the cap of a run, or what is left of the month
+  local budget cap sums spent res left
+  budget=$(m_budget) && sums=$(m_sums) || return 1
+  cap=$(c_micro "$(l_conf CLOUD_MODEL_RUN 1)") || { echo "ap: CLOUD_MODEL_RUN in $L_CONF is not an amount" >&2; return 1; }
+  read -r spent res <<<"$sums"; left=$((budget - spent - res)); (( cap <= left )) || cap=$left
+  (( cap >= M_MIN )) || { echo "ap: over the budget for Docker's hosted models: $(c_usd "$spent") spent + $(c_usd "$res") reserved this month, CLOUD_MODEL_BUDGET is $(c_usd "$budget")" >&2; return 1; }
+  echo "$cap"
+}
+m_book() {   # ID RUN MICRODOLLARS, before the run
+  local sums budget rc=1
+  budget=$(m_budget) && c_lock || return 1
+  if sums=$(m_sums); then
+    if (( ${sums% *} + ${sums#* } + $3 > budget )); then echo "ap: over the budget for Docker's hosted models (ap cloud)" >&2
+    else echo "$1 $2 $(date -u +%Y-%m) $3 r" >> "$M_LEDGER" && rc=0; fi
+  fi
+  c_unlock; return $rc
+}
+m_spent() {   # ID RUN MICRODOLLARS: what the run really used
+  local month rc=0
+  month=$(m_fold | awk -v i="$1" -v n="$2" '$1 == i && $2 == n && $5 == "r" {print $3}'); [[ -n "$month" ]] || return 0
+  c_lock || return 1
+  echo "$1 $2 $month $3 s" >> "$M_LEDGER" || rc=1
+  c_unlock; return $rc
+}
+m_status() {
+  local sums spent res budget
+  if [[ -z "$(l_conf CLOUD_MODEL_BUDGET)" ]]; then echo "Docker's hosted models: off (to turn them on: ap local set CLOUD_MODEL_BUDGET 5)"; return 0; fi
+  budget=$(m_budget) && sums=$(m_sums) || return 0
+  read -r spent res <<<"$sums"
+  echo "Docker's hosted models (--provider docker): $(m_names) | this month spent $(c_usd "$spent") + reserved $(c_usd "$res") of $(c_usd "$budget"), at most \$$(l_conf CLOUD_MODEL_RUN 1) a run"
+}
+
 # --- the cloud's own secrets: separate from the local ones ---
 c_secrets() { local v; v=$(l_sbx secret ls --json </dev/null 2>/dev/null) || return 1; v=$(tr -d ' \t\r\n' <<<"$v"); [[ "$v" == "["* || "$v" == "{"* ]] && printf '%s\n' "$v"; }
 # Without the entries of single sandboxes: what every new sandbox gets.
@@ -493,6 +564,7 @@ c_status() {
     echo "this month (UTC): spent $(c_usd "$spent") + reserved $(c_usd "$res") = $(c_usd $((spent + res)))$(
       budget=$(c_budget 2>/dev/null) && { left=$((budget - spent - res)); (( left > 0 )) || left=0; echo " of $(c_usd "$budget"), left $(c_usd "$left")"; })"
   fi
+  m_status
   c_status_boxes
   echo "ap counts only its own jobs, started from this computer. Docker's web console has the real balance."
 }

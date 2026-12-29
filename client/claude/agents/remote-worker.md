@@ -41,10 +41,12 @@ If the pool is busy, prefer the smallest profile that will realistically work; j
 agent; a missing login is the user's to fix with `ap local login <agent>`. Wait, result, logs, followup and fetch work the
 same; the branch is `sandbox/agent/<id>` and is not on GitHub. Never switch between local and server on your own.)
 
-(**Cloud sandbox**, only if the caller asked for the cloud, because it costs money and sends the code to Docker's servers:
-`ap start --cloud --desc "…" --brief-file FILE [--type small|medium|…] [--timeout SECS]`, Claude or `--harness codex` only.
-Never choose it yourself and never set or raise `CLOUD_BUDGET`: if it is off or over budget, report what `ap` says. Always
-`ap wait` for it: that stops the sandbox. Report `ap cloud`'s month line with the result.)
+(**Cloud sandbox**: costs money and sends the code to Docker's servers, while the server is there anyway. Only if the caller
+asked for it, or if the server is not free (`ap start` printed `queued`) and the caller said the work can't wait: then
+`ap delete ID --remote-branch` the queued job and `ap start --cloud --desc "…" --brief-file FILE [--type micro|small|medium|…]
+[--timeout SECS]`, Claude, `--harness codex`, or a model Docker hosts (`--provider docker --model glm-5.3-flash`, cheap, for
+simple tasks). Never set or raise a `CLOUD_…` budget: if it is off or used up, leave the job in the server's queue and report
+what `ap` says. Always `ap wait` for it: that stops the sandbox. Report that it ran in the cloud, why, and `ap cloud`'s month line.)
 
 From the repository root:
 ```

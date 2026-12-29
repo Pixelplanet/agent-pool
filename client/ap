@@ -418,9 +418,12 @@ ap - send work to agent-pool workers (run inside a git repo)
            [--harness claude|codex|vibe|agy] [--setup-file FILE] [--brief-file FILE] [--include-untracked] [--run CMD] --desc TEXT
       The same in a sandbox on this computer (docs/LOCAL.md). Its id starts with l-; wait, result, logs,
       fetch, followup, stop, status and delete take it like any other. The branch arrives as sandbox/agent/ID, not on GitHub.
-  ap start --cloud [--type micro|small|medium|large|xl|included] [--harness claude|codex] [other --local options] --desc TEXT
-      The same in a Docker cloud sandbox (docs/CLOUD.md). Costs money: only when the user asks for it, and only
-      once they have set a budget. Run limit 1h (at most 6h). Same ids and commands as --local.
+  ap start --cloud [--type micro|small|medium|large|xl|included] [--harness claude|codex | --provider docker] [other --local options] --desc TEXT
+      The same in a Docker cloud sandbox (docs/CLOUD.md). Costs money, the server doesn't: only when the user
+      says so, or when the server is not free (the job was queued) and waiting would hold up the work; and only once they
+      have set a budget. Run limit 1h (at most 6h). Same ids and commands as --local.
+      --provider docker: Claude Code on a model Docker hosts (--model glm-5.3-flash, deepseek-v4.1-flash, glm-5.3,
+      kimi-k3.1-pro), paid per token from a budget of its own.
   ap cloud                        cloud sandboxes: account, this month's spending against the budget, what runs
   ap local [status] | setup [--storage DIR] | login [claude|codex|vibe|agy] | list | set KEY VALUE
                                   sandboxes on this computer: check, set up, log in

@@ -91,6 +91,25 @@ succeeded() {   # claude: the last result counts. The others: something says it 
   [[ -n "$v" ]] && ! grep -qvx true <<<"$v"
 }
 
+# Docker's hosted models: what a run used, in millionths of a dollar, by the prices ap sent (PRICES in opts; a model
+# without one counts as the dearest). total: the final report, which covers the whole conversation so far; live: the
+# messages so far, whose output counts are too low, so the text is measured as well.
+hosted_cost() {   # total|live
+  [[ -s "$d/log.jsonl" ]] || return 0
+  jq -nrR --arg p "$(opt PRICES)" --arg how "$1" '
+    ($p | split(" ") | map(select(. != "") | split("=") | {key: .[0], value: (.[1] | split("/") | map(tonumber))}) | from_entries) as $t
+    | ([$t[]] | transpose | map(max)) as $top
+    | def cost($m; $i; $c; $o): ($t[$m | sub("\\[1m\\]$"; "")] // $top) as $x | $i * $x[0] + $c * $x[1] + $o * $x[2];
+    [inputs | fromjson? | objects] as $l
+    | if $how == "total" then
+        ($l | map(select(.type == "result" and (.modelUsage | type) == "object" and (.modelUsage | length) > 0)) | last) // empty
+        | [.modelUsage | to_entries[] | .key as $k | .value | cost($k; (.inputTokens // 0) + (.cacheCreationInputTokens // 0); .cacheReadInputTokens // 0; .outputTokens // 0)]
+      else [$l | map(select(.type == "assistant") | .message) | group_by(.id)[]
+        | (map(.content[]? | (.text // .thinking // (.input | tojson)) | length) | add // 0) as $n
+        | (last.model // "") as $m | (last.usage // {})
+        | cost($m; (.input_tokens // 0) + (.cache_creation_input_tokens // 0); .cache_read_input_tokens // 0; [.output_tokens // 0, $n / 3] | max)]
+      end | add // 0 | ceil' "$d/log.jsonl" 2>/dev/null
+}
 # One function per agent: its command line (into a) and the file it reads on stdin (into feed).
 # $1: the session to resume, or "" for a new conversation; $2: the seconds it may take.
 cmd_claude() {
@@ -185,7 +204,16 @@ turn() {   # SESSION SECONDS: one call of the agent
   local a feed=$d/prompt.md
   : > "$d/log.jsonl"; rm -rf "$d/export"
   "cmd_$h" "$1" "$2" || return 1
-  timeout --kill-after=30 "$2" "${a[@]}" <"$feed" >"$d/log.jsonl" 2>>"$d/err.txt"
+  local cap p c; cap=$(opt MAXCOST)
+  if [[ -z "$cap" ]]; then timeout --kill-after=30 "$2" "${a[@]}" <"$feed" >"$d/log.jsonl" 2>>"$d/err.txt"; return; fi
+  timeout --kill-after=30 "$2" "${a[@]}" <"$feed" >"$d/log.jsonl" 2>>"$d/err.txt" & p=$!
+  while kill -0 "$p" 2>/dev/null; do
+    sleep "${AP_COST_POLL:-3}"; c=$(hosted_cost live)
+    [[ "$c" =~ ^[0-9]+$ ]] && (( c >= cap )) || continue
+    echo 1 > "$d/costcap"; echo "agent-pool: this run reached its cap for the model's cost" >>"$d/err.txt"
+    kill -TERM "$p"; break   # (timeout passes it on, and kills after 30 s)
+  done
+  wait "$p"
 }
 # What a vibe run did and used, from the export.json it wrote, as one more line of the log.
 vibe_end() {
@@ -277,6 +305,19 @@ case $cmd in
     echo "OTHER=$other"
     echo "EXIT=$(cat "$d/exit" 2>/dev/null)"; echo "DIRTY=$(cat "$d/dirty" 2>/dev/null)"
     a=$(cat "$d/started" 2>/dev/null); b=$(cat "$d/finished" 2>/dev/null); [[ -z "$a" || -z "$b" ]] || echo "SECS=$((b - a))"
+    cost=""
+    if [[ -n "$(opt PRICES)" ]]; then
+      [[ ! -e "$d/costcap" ]] || echo "COSTCAP=1"
+      cost=$(hosted_cost total)
+      if [[ -n "$cost" ]]; then   # minus what this conversation had used before
+        s=$(events session | tail -n 1); b=""
+        for ((i = n - 1; i > 0 && ${#b} == 0; i--)); do
+          [[ -z "$s" || "$(d=$J/runs/$i; events session | tail -n 1)" != "$s" ]] || b=$(d=$J/runs/$i; hosted_cost total)
+        done
+        [[ -z "$b" ]] || (( cost < b )) || cost=$((cost - b))
+        echo "SPENT=$cost"
+      fi
+    fi
     [[ "$h" == claude ]] || echo "ERROR=$(events error | tail -n 1)"
     u=$(events usage | tail -n 1)
     if [[ "$h" == codex && -n "$u" ]]; then   # minus what an earlier run of this conversation had reached
@@ -287,8 +328,10 @@ case $cmd in
       u=$(jq -c --argjson b "${b:-null}" 'if $b and .i >= $b.i and .o >= $b.o and .cr >= $b.cr
         then .i -= $b.i | .o -= $b.o | .cr -= $b.cr | .cw = ([0, .cw - $b.cw] | max) else . end' <<<"$u")
     fi
+    # (Claude Code knows no prices of hosted models: its own figure is far off)
+    [[ -z "$(opt PRICES)" || -z "$u" ]] || u=$(jq -c --argjson c "${cost:-0}" '.cost = $c / 1000000' <<<"$u")
     [[ -z "$u" ]] || jq -r '"USAGE=in \(.i) out \(.o)" + (if .cost == null then " cache-r \(.cr) | turns \(.turns)"
-      else " cache-w \(.cw) cache-r \(.cr) | turns \(.turns) | $\(.cost * 100 | round / 100)" end)' <<<"$u";;
+      else " cache-w \(.cw) cache-r \(.cr) | turns \(.turns) | $\(if .cost < 0.1 then .cost * 10000 | round / 10000 else .cost * 100 | round / 100 end)" end)' <<<"$u";;
   bundle)   # N = branch: its commits since the state ap sent, as a git bundle on stdout (nothing if none)
     cd "$REPO" || exit 1
     git rev-parse -q --verify "refs/heads/$n" >/dev/null || exit 0

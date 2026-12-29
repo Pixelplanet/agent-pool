@@ -30,11 +30,29 @@ works here too, with the user's own logins on that computer (the server's don't 
 setup: [LOCAL.md](LOCAL.md).
 
 ## Cloud sandboxes (`--cloud`)
-`ap start --cloud` runs the job in a Docker cloud sandbox. Use it **only when the user asks for the cloud**: it costs
-money, and the code leaves for Docker's servers. Never pick it yourself (not when the pool is full or a local job can't
-run either), and never set or raise `CLOUD_BUDGET` unless the user tells you to. A followup of a cloud job costs money
-too. Always `ap wait` for a cloud job: that stops its sandbox. Only Claude and Codex; `--type micro|small|medium|large|xl|included`;
-run limit 1 h, at most 6 h. Setup, costs and limits of the protection: [CLOUD.md](CLOUD.md).
+`ap start --cloud` runs the job in a Docker cloud sandbox. **The server comes first**: it is there anyway and costs the
+same however much runs on it, while every minute of a cloud sandbox costs money. Use the cloud only when
+
+- the user tells you to, or
+- the server is not free: `ap start` printed `queued` (or `ap capacity` shows no room for the profile you need) **and**
+  waiting would hold up the work. Then `ap delete ID --remote-branch` the queued job and start the same brief with
+  `--cloud`. If it can wait, leave it in the queue.
+
+Not a reason: a job that is only slow, a full local sandbox, a server you can't reach for a moment (try again first), or
+that a cloud model looks cheap. Tell the user briefly when you use the cloud, and why. The code then goes to Docker's
+servers: if the user or the project says it may not leave, don't.
+
+- If `ap` says that the cloud or the hosted models are off or over the budget, keep the job in the server's queue. Never set or
+  raise `CLOUD_BUDGET`, `CLOUD_MODEL_BUDGET`, `CLOUD_MODEL_RUN` or `CLOUD_MAX_JOBS` unless the user tells you to.
+- Take the smallest `--type` that does it (`micro`, `small`, `medium`, `large`, `xl`) and a `--timeout` that fits: run limit
+  1 h, at most 6 h. A followup costs money too.
+- **Always `ap wait`** for a cloud job: that gets the result and stops its sandbox.
+- Agents: Claude (default) and Codex, with the user's own logins, or Claude Code on one of **Docker's hosted models**:
+  `ap start --cloud --provider docker --model glm-5.3-flash`. The same rule holds for these: they cost money per token,
+  from a budget of their own. `glm-5.3-flash` (default, cheapest) and `deepseek-v4.1-flash` for simple, well described tasks
+  whose result you check; `glm-5.3` and `kimi-k3.1-pro` cost about ten times as much: only when the user asks for them.
+
+Setup, prices and limits of the protection: [CLOUD.md](CLOUD.md).
 
 ## Commands
 Client machines use `ap <cmd>` from inside the repo. The host agent uses `ssh agent-pool agentctl <cmd>`.
