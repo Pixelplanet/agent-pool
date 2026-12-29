@@ -18,6 +18,7 @@ cmd=$1; shift
 #   FAKE_CLOUD_STOP=ignore|stopping|fail     FAKE_CLOUD_RM=ignore|fail
 #   FAKE_CLOUD_CREATE=fail|slow  (slow: waits $FAKE_CLOUD_SLOW seconds, then creates)
 #   FAKE_CLOUD_RESUME_TTL=N      a resumed sandbox gets N seconds, not what was left
+#   FAKE_CLOUD_RESUME_SLOW=N     resuming takes N seconds
 # Every start of a stopped sandbox is written to $FAKE_SBX_DIR.cloud/starts.
 CD="$FAKE_SBX_DIR.cloud"
 rfc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%S.123456789Z; }
@@ -124,6 +125,7 @@ case $cmd in
       c_expire "$name"
       if [[ "$(cat "$root/state")" != running ]]; then   # as in real sbx: exec starts a stopped sandbox
         left=${FAKE_CLOUD_RESUME_TTL:-$(cat "$root/left" 2>/dev/null || echo 0)}; (( left > 0 )) || left=5
+        sleep "${FAKE_CLOUD_RESUME_SLOW:-0}"
         echo $(( $(date +%s) + left )) > "$root/expires"; echo "$name" >> "$CD/starts"
       fi
     fi

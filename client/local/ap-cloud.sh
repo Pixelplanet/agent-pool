@@ -224,13 +224,15 @@ c_may_exec() {   # the sandbox an exec names has a booking with time left
 # For a sandbox without a booking: book NEED seconds (or what its deadline still allows, if that is more: it can't
 # be shortened), start it, and make the deadline fit. L_WOKE: ap stops it again if it ends before a run started.
 c_wake() {   # ID NEED
-  local id=$1 need=$2 type left; type=$(l_get "$id" TYPE)
+  local id=$1 need=$2 type left start; type=$(l_get "$id" TYPE)
   left=$(c_ttl "$id") || { c_no_ttl "$id"; return 1; }
   c_book "$id" "$type" $(( left > need ? left : need )) || return 1
   L_WOKE=$id; l_set "$id" ASLEEP ""
+  read -r start _ <<<"$(c_open "$id")"
   if ! l_exec "ap-$id" true; then echo "ap: could not start the cloud sandbox of $id" >&2
   elif ! left=$(c_ttl "$id"); then c_no_ttl "$id"
-  elif ! c_book "$id" "$type" $(( left > need ? left : need )); then :
+  # (what is left counts from now: the seconds the start took are billed too)
+  elif ! c_book "$id" "$type" $(( $(c_now) - start + (left > need ? left : need) )); then :
   elif (( left < need )) && ! l_sbx ttl "+$((need - left))s" "ap-$id" >/dev/null 2>&1 </dev/null; then echo "ap: could not extend the deadline of the cloud sandbox of $id" >&2
   else return 0; fi
   c_stop "$id" || true; L_WOKE=""; return 1

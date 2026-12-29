@@ -5152,11 +5152,11 @@ check "ap cloud: account and month" bash -c '[[ "$1" == *"cloud access works"* &
 : > "$FAKE_SBX_DIR/calls.log"
 cgo "$idc" 'sleep 1' --timeout 60 >/dev/null
 b=$(booked "$idc")
-check "followup with less time: what is left of the deadline is booked, as it can't be shortened" bash -c '(( $1 > 4400 && $1 <= 4620 ))' _ "$b"
+check "followup with less time: what is left of the deadline is booked, as it can't be shortened" bash -c '(( $1 > 4400 && $1 <= 4680 ))' _ "$b"
 nope "  and not extended" grep -q " ttl +" "$FAKE_SBX_DIR/calls.log"
 check "  one start, stopped and ended again" is "$(nstarts) $(cstate "$idc") $(nopen) $(nlines)" "1 stopped 0 2"
 ap followup "$idc" --run 'sleep 4' --timeout 7200 >/dev/null 2>"$T/c.err"
-check "followup with more time: booked, then extended to just that" bash -c '[[ $1 == 8100 ]] && (( $2 <= 8100 && $2 > 7850 )) && grep -q " ttl +" "$3"' _ "$(booked "$idc")" "$(left_s "$idc")" "$FAKE_SBX_DIR/calls.log"
+check "followup with more time: booked, then extended to just that" bash -c '(( $1 >= 8100 && $1 <= 8160 )) && (( $2 <= 8100 && $2 > 7850 )) && grep -q " ttl +" "$3"' _ "$(booked "$idc")" "$(left_s "$idc")" "$FAKE_SBX_DIR/calls.log"
 cwait "$idc" >/dev/null
 s0=$(nstarts); n0=$(nlines)
 ap local set CLOUD_BUDGET 0.05 >/dev/null
@@ -5171,7 +5171,10 @@ check "a resumed sandbox gets more time than left: over budget, it is stopped ag
 check "  (stopped, booking ended, job as before)" is "$(cstate "$idc") $(nopen) $(cget "$idc" STATE)" "stopped 0 done"
 setleft "$idc" 30000
 ap followup "$idc" --run 'sleep 3' --timeout 60 >/dev/null 2>"$T/c.err" || cat "$T/c.err"
-check "  within budget, all of it is booked" bash -c '(( $1 > 29900 && $1 <= 30120 ))' _ "$(booked "$idc")"
+check "  within budget, all of it is booked" bash -c '(( $1 > 29900 && $1 <= 30180 ))' _ "$(booked "$idc")"
+cwait "$idc" >/dev/null; setleft "$idc" 30000
+FAKE_CLOUD_RESUME_SLOW=3 ap followup "$idc" --run true >/dev/null 2>"$T/c.err" || cat "$T/c.err"
+check "  a slow restart: its seconds are booked too" bash -c '(( $1 >= 30123 ))' _ "$(booked "$idc")"
 cwait "$idc" >/dev/null; setleft "$idc" 100
 check "the deadline can't be extended: refused, stopped" grep -q "could not extend" <<<"$(FAKE_CLOUD_EXTEND=fail cerr ap followup "$idc" --run true)"
 check "  (stopped, booking ended)" is "$(cstate "$idc") $(nopen)" "stopped 0"
