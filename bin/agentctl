@@ -19,7 +19,7 @@ PROFILE_review="1 2"; PROFILE_small="2 4"; PROFILE_medium="4 8"; PROFILE_large="
 DEFAULT_PROFILE=medium
 JOB_TIMEOUT_SECS=10800; JOB_MAX_TIMEOUT_SECS=43200; JOB_MIN_TIMEOUT_SECS=60; WRAPUP_SECS=600
 UNTIL_CHECK_SECS=600; UNTIL_MIN_TURN_SECS=60   # --until: longest check; no extra turn with less time left than this
-JOB_TTL_DAYS=7; STARVATION_SECS=600; RESPAWN_GRACE_SECS=30; RUNNER_SPAWN=auto
+JOB_TTL_DAYS=7; IMAGE_TTL_DAYS=7; STARVATION_SECS=600; RESPAWN_GRACE_SECS=30; RUNNER_SPAWN=auto
 # Live host headroom (0 disables a check). See config.example.
 HOST_MIN_FREE_MEM_GB=8; HOST_MAX_LOAD_PCT=0; HOST_RECENT_START_SECS=120
 HOST_MEMINFO=/proc/meminfo; HOST_LOADAVG=/proc/loadavg; HOST_NCPU=
@@ -199,6 +199,34 @@ table() { if command -v column >/dev/null; then column -t -s $'\t'; else tr '\t'
 # is left alone (it forwards the job's stdin). sbx_qt SECS ...: the same under a timeout.
 sbx_q()  { if [[ "${1:-}" == --no-input ]]; then "$SBX" "$@"; else "$SBX" --no-input "$@"; fi; }
 sbx_qt() { local t=$1; shift; if [[ "${1:-}" == --no-input ]]; then shift; fi; timeout "$t" "$SBX" --no-input "$@"; }
+
+# Remove a sandbox and what `sbx rm` leaves behind: a kit's data volumes (Vibe's ~/.vibe).
+sbx_rm() {
+  sbx_q rm --force "$1" >/dev/null 2>&1 || true
+  sbx_rm_volumes "$(jq -nc --arg s "$1" '[$s]')"
+}
+# Volumes left by these sandboxes (a JSON list of names). sbx before 0.55 or so has no local volume commands: nothing to do then.
+sbx_rm_volumes() {
+  local v; v=$(sbx_qt 30 volume ls --json </dev/null 2>/dev/null \
+    | jq -r --argjson s "$1" '.[]? | select(.in_use == false and (.sandbox_name | IN($s[]))) | .name' 2>/dev/null) || return 0
+  while IFS= read -r v; do [[ -z "$v" ]] || sbx_qt 60 volume rm --force "$v" >/dev/null 2>&1 </dev/null || true; done <<<"$v"
+}
+# Part of gc: volumes of agent-pool sandboxes that are gone, and agent images no sandbox uses any more. Docker updates
+# those images often and sbx keeps every old one. Only images Docker publishes or sbx assembled itself; a needed one is pulled again.
+gc_sbx_storage() {
+  local vols live img
+  vols=$(sbx_qt 30 volume ls --json </dev/null 2>/dev/null | jq -c '[.[]? | .sandbox_name | strings | select(startswith("ap-"))] | unique' 2>/dev/null) || vols=""
+  if [[ -n "$vols" && "$vols" != "[]" ]] && live=$(sbx_qt 30 ls --json </dev/null 2>/dev/null | jq -ce 'if type == "array" then . else .sandboxes end | map(.name)' 2>/dev/null); then
+    live=$(all_meta | jq -c --argjson l "$live" '$l + map(.sandbox // empty)') || return 0   # also those being created
+    sbx_rm_volumes "$(jq -nc --argjson v "$vols" --argjson l "$live" '$v - $l')"
+  fi
+  (( IMAGE_TTL_DAYS > 0 )) || return 0
+  img=$(sbx_qt 60 df --json </dev/null 2>/dev/null | jq -r --argjson c "$(( $(now) - IMAGE_TTL_DAYS * 86400 ))" '
+    .images[]? | select(.containers == 0 and ((.created_at | sub("\\.[0-9]+"; "") | fromdateiso8601) < $c))
+    | select((.names | length) > 0 and all(.names[]; test("^docker\\.io/(sbx/|library/(sandbox-kit-assembled|sbx-kit-src)[:@])")))
+    | .names[]' 2>/dev/null) || return 0
+  while IFS= read -r img; do [[ -z "$img" ]] || sbx_qt 120 template rm "$img" >/dev/null 2>&1 </dev/null || true; done <<<"$img"
+}
 
 # ---------- validation ----------
 valid_id()      { [[ "$1" =~ ^j-[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$ ]]; }
@@ -3545,7 +3573,7 @@ cmd_delete() {
     delete_remote_branch "$id" || die "remote branch not deleted; job $id kept (retry, or delete without --remote-branch)"
     sbx_q stop "$(mget "$id" .sandbox)" >/dev/null 2>&1 || true
   fi
-  sbx_q rm --force "$(mget "$id" .sandbox)" >/dev/null 2>&1 || true
+  sbx_rm "$(mget "$id" .sandbox)"
   record_history "$id" || true
   rm -rf -- "${JOBS:?}/$id"
   echo "deleted $id"
@@ -3808,6 +3836,7 @@ cmd_gc() {
     fi
   done
   prune_history || true
+  gc_sbx_storage || true
 }
 
 cmd_history() {
@@ -6779,13 +6808,13 @@ codex_smoke() {
   args+=("$CODEX_SBX_AGENT")
   out=$(mktemp)
   if ! sbx_qt 300 "${args[@]}" >/dev/null 2>"$out"; then
-    echo "sandbox create failed: $(head -c 200 "$out" | tr '\n' ' ')"; rm -f "$out"; sbx_q rm -f "$sb" >/dev/null 2>&1 || true; return 1
+    echo "sandbox create failed: $(head -c 200 "$out" | tr '\n' ' ')"; rm -f "$out"; sbx_rm "$sb"; return 1
   fi
   "$SBX" exec "$sb" codex login status </dev/null >/dev/null 2>&1 || true   # informational only
   printf 'Reply with the single word PONG.' | timeout 180 "$SBX" exec -i -w /home/agent "$sb" codex exec --json --dangerously-bypass-approvals-and-sandbox \
     --skip-git-repo-check -c check_for_update_on_startup=false - >"$out" 2>/dev/null || true
   res=$(jq -sR "$JQ_CODEX_USAGE" <"$out" 2>/dev/null) || res='{}'
-  rm -f "$out"; sbx_q rm -f "$sb" >/dev/null 2>&1 || true
+  rm -f "$out"; sbx_rm "$sb"
   if [[ "$(jq -r '(.is_error | not) and .turns > 0' <<<"$res")" == true ]]; then echo "ok (oauth)"; return 0; fi
   jq -r '.error_code // "codex_failed: no answer"' <<<"$res"; return 1
 }
@@ -6838,12 +6867,12 @@ vibe_smoke() {
   args+=("$VIBE_SBX_KIT")
   out=$(mktemp); err=$(mktemp)
   if ! sbx_qt 300 "${args[@]}" >/dev/null 2>"$out"; then
-    echo "vibe_failed: sandbox create failed: $(head -c 200 "$out" | vibe_redact | tr '\n' ' ')"; rm -f "$out" "$err"; sbx_q rm -f "$sb" >/dev/null 2>&1 || true; return 1
+    echo "vibe_failed: sandbox create failed: $(head -c 200 "$out" | vibe_redact | tr '\n' ' ')"; rm -f "$out" "$err"; sbx_rm "$sb"; return 1
   fi
   # The same version install as a job's provision (the smoke exercises the path a job takes).
   PROVISION_ERR=""
   if ! vibe_ensure_version "" "$sb" >/dev/null 2>&1; then
-    echo "vibe_failed: ${PROVISION_ERR:-vibe version install failed}"; rm -f "$out" "$err"; sbx_q rm -f "$sb" >/dev/null 2>&1 || true; return 1
+    echo "vibe_failed: ${PROVISION_ERR:-vibe version install failed}"; rm -f "$out" "$err"; sbx_rm "$sb"; return 1
   fi
   vibe_config "$model" | "$SBX" exec -i "$sb" sh -c 'h=${VIBE_HOME:-$HOME/.vibe}; mkdir -p "$h" "$HOME/smoke" && cat > "$h/config.toml"' >/dev/null 2>&1 || true
   # Vibe retries a 429 for 300 s by default; cap it so the smoke ends with the error (not the timeout).
@@ -6864,7 +6893,7 @@ vibe_smoke() {
       | tr -d '\r' | awk 'tolower($1) == "x-ratelimit-limit-req-minute:" {print $2; exit}') || lim=""
     [[ "$lim" != 0 ]] || note=" (X-Ratelimit-Limit-Req-Minute: 0: this key has no request allowance; check that the Vibe API key is current and the subscription's usage limit is not used up)"
   fi
-  rm -f "$out" "$out.log" "$err"; sbx_q rm -f "$sb" >/dev/null 2>&1 || true
+  rm -f "$out" "$out.log" "$err"; sbx_rm "$sb"
   if [[ "$(jq -r '(.is_error | not) and (.source == "result")' <<<"$res")" == true ]] && (( rc == 0 )); then
     echo "ok (model $model, reply: $(printf '%s' "$reply" | head -c 40 | tr '\n' ' '), $(jq -r '(.input + .cache_read + .output) | tostring' <<<"$res") tokens)"; return 0
   fi
@@ -7050,7 +7079,7 @@ agentctl - Claude Code worker jobs in Docker Sandboxes
   flow status|wait|report|results|branches|logs|stop|delete|list   steps, states, times, tokens, findings
   start/followup/flow start --client-token T   a retry with the same T is not done twice
   Dependencies on start/followup: --after J[,J] [--after-any] [--if EXPR] [--base-job J]
-  gc                                    (admin) delete finished jobs older than ${JOB_TTL_DAYS}d
+  gc                                    (admin) delete finished jobs older than ${JOB_TTL_DAYS}d, leftover volumes and images unused for ${IMAGE_TTL_DAYS}d
   snapshot --json                       (admin) sanitized read-only state for the dashboard
   models [--json]                       the owner's model policy: order, ok/avoid/blocked per harness and provider
   models init [--from FILE] | set --stdin --base-rev N [--by L] | rollback REV | log [N] | apply-inbox   (admin) change it

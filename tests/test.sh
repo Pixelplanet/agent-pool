@@ -4,7 +4,7 @@
 #
 # TEST_ONLY="61" (or "10,29 61" — commas and/or spaces) runs only the listed sections; the common
 # setup below still runs, and the end prints the totals plus how many sections were skipped.
-# A section is the block under its `echo "N. title"` line (1..65, 99). Without TEST_ONLY nothing
+# A section is the block under its `echo "N. title"` line (1..66, 99). Without TEST_ONLY nothing
 # changes: same checks, same count. The helpers sections share (gate, jqq, ...) are defined in the
 # setup, so they are always there; but a section may rely on state an earlier one created (jobs,
 # config snapshots, shell variables) — list those sections together, e.g. TEST_ONLY="1,3".
@@ -4440,7 +4440,9 @@ check "vibe status --smoke: one real request in a scratch VM, reported ok" bash 
 check "the smoke VM: no-input create from the template and the kit, the version install, removed afterwards" bash -c "
   grep -qE '^sbx --no-input create --name ap-vibe-smoke-[0-9a-f]+ .* -t docker.io/sbx/vibe-image@sha256:[0-9a-f]+ docker.io/sbx/vibe:2.25.5\$' '$FAKE_SBX_DIR/calls.log' &&
   grep -qE 'exec ap-vibe-smoke-[0-9a-f]+ sh -c .*uv tool install --force .* _ 3.2.7\$' '$FAKE_SBX_DIR/calls.log' &&
-  grep -qE '^sbx( --no-input)? rm -f ap-vibe-smoke-' '$FAKE_SBX_DIR/calls.log' && ! ls '$FAKE_SBX_DIR' | grep -q ap-vibe-smoke"
+  grep -qE '^sbx( --no-input)? rm (-f|--force) ap-vibe-smoke-' '$FAKE_SBX_DIR/calls.log' && ! ls '$FAKE_SBX_DIR' | grep -q ap-vibe-smoke"
+check "the smoke removes the data volume its kit made, after the VM" bash -c "
+  grep -qE '^sbx --no-input volume rm --force sandbox-volume-' '$FAKE_SBX_DIR/calls.log' && ! grep -q ap-vibe-smoke '$FAKE_SBX_DIR.volumes'/* 2>/dev/null"
 smv=$(FAKE_VIBE_FAIL=rate FAKE_VIBE_NEED_CAP=1 "$AC" vibe status --smoke 2>&1) && rc=0 || rc=$?
 check "smoke on a 429: the retry window is capped, so the error shows (not a timeout)" grep -q 'smoke: FAILED: vibe_rate_limited' <<<"$smv"
 check "smoke on a 429: the error kind, and the X-Ratelimit-Limit-Req-Minute: 0 explanation" bash -c "[[ \$1 != 0 ]] && grep -q 'smoke: FAILED: vibe_rate_limited: Error: API error occurred: Status 429' <<<\"\$2\" && grep -q 'X-Ratelimit-Limit-Req-Minute: 0: this key has no request allowance' <<<\"\$2\"" _ "$rc" "$smv"
@@ -5545,6 +5547,40 @@ for j in '[{"name":"a","status":"stopped",}]' '[{"name":"a"}] x' '[{"name":"a"}'
   nope "listing not understood: $j" bash "$T/c65.sh" "$ROOT" listed "$j"
 done
 unset AGENT_POOL_LOCAL_DIR AGENT_POOL_LOCAL_POLL AGENT_POOL_CLOUD_POLL; cd "$T/proj"
+
+echo "66. gc and delete free leftover data volumes and old agent images"
+cd "$T/proj"; fake_host 64 0.10
+VD="$FAKE_SBX_DIR.volumes"; IM="$FAKE_SBX_DIR.images.json"; rm -rf "$VD" "$IM"; mkdir -p "$VD"
+vol() { echo "$2" > "$VD/$1"; }
+vols() { ls "$VD" | tr '\n' ' '; }
+idg=$(echo "task G" | ap start --profile small 2>/dev/null); ap wait "$idg" --timeout 60 >/dev/null || true; runner_gone "$idg"
+idk=$(echo "task K" | ap start --profile small 2>/dev/null); ap wait "$idk" --timeout 60 >/dev/null || true; runner_gone "$idk"
+vol sandbox-volume-g "ap-$idg"; vol sandbox-volume-k "ap-$idk"
+"$AC" delete "$idg" >/dev/null
+check "delete removes the job's volume, and no other" is "$(vols)" "sandbox-volume-k "
+# a job whose sandbox is still being created (on record, not listed yet), one of nobody's, one not ours, a live one
+mkdir -p "$J/j-20200101-000000-0001"
+echo '{"id":"j-20200101-000000-0001","status":"queued","sandbox":"ap-starting","created_at":1,"owner":"laptop"}' > "$J/j-20200101-000000-0001/meta.json"
+mkdir -p "$FAKE_SBX_DIR/ap-live" "$FAKE_SBX_DIR/mine-running"; echo stopped > "$FAKE_SBX_DIR/ap-live/state"
+vol sandbox-volume-gone ap-j-gone; vol sandbox-volume-starting ap-starting; vol sandbox-volume-mine my-own-box; vol sandbox-volume-live ap-live
+old=2020-01-01T00:00:00.1234567Z
+img() { jq -cn --arg n "$1" --arg t "${2:-$old}" --argjson c "${3:-0}" '{containers: $c, created_at: $t, id: "sha256:\($n)", names: (if $n == "" then [] else [$n] end), size: null}'; }
+images() { { img docker.io/sbx/shell@sha256:a; img docker.io/library/sandbox-kit-assembled:x; img docker.io/library/sbx-kit-src@sha256:b
+  img docker.io/sbx/claude:new "$(date -u +%Y-%m-%dT%H:%M:%S.5Z)"; img docker.io/sbx/codex:used "$old" 1; img ghcr.io/x/vibe-image@sha256:c
+  img docker.io/library/ubuntu:26.04; img ""; } | jq -s '{images: .}' > "$IM"; }
+names() { jq -r '[.images[].names[]] | sort | join(" ")' "$IM"; }
+images; before="$(vols)| $(names)"
+rc=0; FAKE_SBX_NO_VOLUMES=1 "$AC" gc >/dev/null 2>&1 || rc=$?
+check "an sbx without these commands: gc works and changes nothing" is "$rc $(vols)| $(names)" "0 $before"
+echo "IMAGE_TTL_DAYS=0" >> "$AGENT_POOL_CONFIG"; "$AC" gc >/dev/null
+check "IMAGE_TTL_DAYS=0 keeps all images" is "$(names | wc -w)" 7
+sed -i '/^IMAGE_TTL_DAYS=0$/d' "$AGENT_POOL_CONFIG"
+"$AC" gc >/dev/null
+check "gc removes volumes of ap- sandboxes that are gone" test ! -e "$VD/sandbox-volume-gone"
+check "  and keeps those of jobs, of jobs being started, of listed sandboxes and of others" is "$(vols)" "sandbox-volume-k sandbox-volume-live sandbox-volume-mine sandbox-volume-starting "
+check "gc removes unused old images of Docker and sbx's own builds, and only those" is "$(names)" "docker.io/library/ubuntu:26.04 docker.io/sbx/claude:new docker.io/sbx/codex:used ghcr.io/x/vibe-image@sha256:c"
+rm -rf "$J/j-20200101-000000-0001" "$FAKE_SBX_DIR/ap-live" "$FAKE_SBX_DIR/mine-running" "$VD" "$IM"
+"$AC" delete "$idk" >/dev/null
 
 echo "99. test cleanup only kills this run's runners"
 ( exec -a "agentctl _run j-20260101-000000-dead" sleep 300 ) & decoy=$!

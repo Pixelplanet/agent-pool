@@ -54,6 +54,9 @@ UNTIL_CHECK_SECS=600
 UNTIL_MIN_TURN_SECS=60
 # Finished jobs nobody deleted are removed after this many days (agentctl gc).
 JOB_TTL_DAYS=7
+# Agent images (Docker's and those sbx assembled from them) that no sandbox uses are removed by gc after this many
+# days; one that is needed again is downloaded again. 0 = keep them all.
+IMAGE_TTL_DAYS=7
 # --- Job history (dashboard & ap history) ---------------------------------
 # Lightweight sanitized stats (durations, tokens, cost, outcomes — never briefs, scripts, logs,
 # or result.md bodies) are kept in $STATE_DIR/history.jsonl after jobs are deleted (ap delete,
