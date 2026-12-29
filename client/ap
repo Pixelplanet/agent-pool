@@ -415,10 +415,11 @@ ap - send work to agent-pool workers (run inside a git repo)
       the worker clone BRANCH from GitHub.
       Prints the job id.
   ap start --local [--profile small|medium|large | --cpus N --mem GB] [--model M] [--effort E] [--timeout SECS]
-           [--setup-file FILE] [--brief-file FILE] [--include-untracked] [--run CMD] --desc TEXT
-      The same in a sandbox on this computer (Claude only; docs/LOCAL.md). Its id starts with l-; wait, result, logs,
+           [--harness claude|codex|vibe|agy] [--setup-file FILE] [--brief-file FILE] [--include-untracked] [--run CMD] --desc TEXT
+      The same in a sandbox on this computer (docs/LOCAL.md). Its id starts with l-; wait, result, logs,
       fetch, followup, stop, status and delete take it like any other. The branch arrives as sandbox/agent/ID, not on GitHub.
-  ap local [status] | setup [--storage DIR] | login | list | set KEY VALUE   sandboxes on this computer: check, set up
+  ap local [status] | setup [--storage DIR] | login [claude|codex|vibe|agy] | list | set KEY VALUE
+                                  sandboxes on this computer: check, set up, log in
   ap wait ID [--timeout SECS]     wait, then print the result (exit 0 = done, 124 = still running)
   ap result ID [--run N|--all] | status ID | logs ID [--tail N] [--follow]
   ap fetch ID                     git fetch the worker's branch origin/agent/ID and show a summary

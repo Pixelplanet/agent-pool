@@ -126,6 +126,10 @@ if $want_ap; then
   # What `ap start --local` needs (sandboxes on this computer).
   ldir="${XDG_DATA_HOME:-$HOME/.local/share}/agent-pool/local"
   for t in "$ROOT"/client/local/* "$ROOT"/worker/bootstrap.sh "$ROOT"/worker/git-guard.sh; do put "$t" "$ldir/$(basename "$t")" "local sandboxes"; done
+  # The kit of agy sandboxes; sbx builds it from this folder.
+  for t in "$ROOT"/kits/antigravity-mixin/*; do
+    [[ ! -f "$t" ]] || put "$t" "$(dirname "$ldir")/kits/antigravity-mixin/$(basename "$t")" "agy kit"
+  done
   case ":$PATH:" in *":$bin:"*) ;; *) note "ap: NOTE $bin is not on your PATH; add it (e.g. in ~/.bashrc) or open a new shell";; esac
 fi
 

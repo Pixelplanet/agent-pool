@@ -8,11 +8,18 @@
 #   MAX_JOBS   local jobs running at the same time (1)     CPUS, MEM_GB   default size (2, 4)
 #   ALLOW_GITHUB  yes: start although sbx has a GitHub secret for all sandboxes (no)
 #   MODEL      default Claude model (sonnet)               LIMIT          default run limit in seconds (10800)
+#   CODEX_MODEL, VIBE_MODEL, AGY_MODEL   default model of the other agents (codex, agy: the CLI's own)
+#   VIBE_TEMPLATE  image of vibe sandboxes                 AGY_KIT        kit of agy sandboxes (folder or reference)
 
 L_HOME=${AGENT_POOL_LOCAL_DIR:-$HOME/.agent-pool}
 L_JOBS=$L_HOME/local; L_CONF=$L_HOME/local.conf; L_CLAUDE_ENV=$L_HOME/claude.env
 L_ID_RE='^l-[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$'
 L_SB_JOB=/home/agent/job
+L_VIBE_KIT=docker.io/sbx/vibe:2.25.5   # brings the credential wiring and network rules; the image has Vibe 3.2.7
+L_VIBE_TEMPLATE=ghcr.io/pixelplanet/vibe-image@sha256:1e3d564b5126798a597bfc069de1cca2c0d6a8ee06f2892d863eaa6e88e1a413
+# API keys of this computer: sbx could pick them up, and they would pay instead of the login.
+L_NOKEYS=()
+for L_V in $(compgen -e); do case $L_V in OPENAI_*|MISTRAL_*|CODEX_API_KEY) L_NOKEYS+=(-u "$L_V");; esac; done
 l_windows() { case "$(uname -s 2>/dev/null)" in MSYS*|MINGW*|CYGWIN*) return 0;; esac; return 1; }
 l_native() { if l_windows; then cygpath -w "$1"; else printf '%s\n' "$1"; fi; }
 l_conf() { local v=""; [[ ! -f "$L_CONF" ]] || v=$(sed -n "s/^$1=//p" "$L_CONF" | tail -1 | tr -d '\r'); printf '%s\n' "${v:-${2:-}}"; }
@@ -39,7 +46,8 @@ l_init() {
   fi
 }
 # Never hands this shell's ssh agent to sbx. MSYS_*: Git Bash must not rewrite /home/agent/... arguments.
-l_sbx() { env -u SSH_AUTH_SOCK -u GH_TOKEN -u GITHUB_TOKEN MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$L_SBX" --no-input "$@"; }
+l_env() { env -u SSH_AUTH_SOCK -u GH_TOKEN -u GITHUB_TOKEN ${L_NOKEYS[@]+"${L_NOKEYS[@]}"} MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$L_SBX" "$@"; }
+l_sbx() { l_env --no-input "$@"; }
 l_exec() { l_sbx exec --no-progress "$@" </dev/null; }
 l_run() { local id=$1; shift; l_exec "ap-$id" bash "$L_SB_JOB/run.sh" "$@"; }
 
@@ -141,7 +149,7 @@ l_resend() { l_sbx exec --no-progress -i "ap-$1" bash -c "mkdir -p $L_SB_JOB && 
 L_NOT_STARTED="the agent was not started"
 # Any failing step leaves the job as running: the next look tries again, and nothing is taken for "no commits".
 l_collect() {   # with the job's lock held
-  local id=$1 s=$2 d="$L_JOBS/$1" n sum reason="" k v kv=()
+  local id=$1 s=$2 d="$L_JOBS/$1" n sum reason="" k v kv=() h
   n=$(l_get "$id" RUNS)
   l_run "$id" log "$n" 100000 2>/dev/null | l_clean > "$d/log.$n.txt" || return 1
   l_exec "ap-$id" bash -c "cat $L_SB_JOB/runs/$n/result.md 2>/dev/null || true" | l_clean > "$d/result.$n.md" || return 1
@@ -153,7 +161,14 @@ l_collect() {   # with the job's lock held
     missing) s=failed; reason=$L_NOT_STARTED;;
     interrupted) s=stopped; reason="interrupted: the sandbox was stopped during the run (PC restart?); continue with ap followup";;
     failed) if [[ "$sum" == *"EXIT=137"* ]]; then reason="killed, probably out of memory; start a new job with a larger --mem"
-            else reason=$(grep -v '^[[:space:]]*$' "$d/log.$n.txt" | tail -1 | cut -c1-300) || reason=""; fi;;
+            else
+              reason=$(sed -n 's/^ERROR=//p' <<<"$sum" | head -1 | cut -c1-300)
+              [[ -n "$reason" ]] || reason=$(grep -v '^[[:space:]]*$' "$d/log.$n.txt" | tail -1 | cut -c1-300) || reason=""
+              h=$(l_harness "$id")
+              if [[ "$h" != claude ]] && grep -qiE '(^|[^0-9])401([^0-9]|$)|unauthori[sz]ed|invalid api key|token_expired' <<<"$reason"; then
+                reason="$reason (to log in again: ap local login $h)"
+              fi
+            fi;;
   esac
   if grep -qx 'REPO=gone' <<<"$sum"; then s=failed; reason="the repository in the sandbox is missing or was replaced; its commits could not be brought over"
   else l_pull "$id" || { echo "ap: could not get the branch of $id out of its sandbox yet" >&2; return 1; }; fi
@@ -228,29 +243,57 @@ l_check_host() {
   [[ "$v" == false ]] || die "sandboxes could use the ssh keys of this computer. Run: ap local setup
 ap: (after your own use of sbx with another storage folder, stop its service first: sbx daemon stop)"
 }
-l_check_login() {
-  grep -q '^CLAUDE_CODE_OAUTH_TOKEN=.' "$L_CLAUDE_ENV" 2>/dev/null || die "no Claude login for local sandboxes yet. In your own terminal, run: ap local login"
+l_harness() { local h; h=$(l_get "$1" HARNESS); echo "${h:-claude}"; }
+l_title() { case $1 in claude) echo Claude;; codex) echo Codex;; vibe) echo Vibe;; agy) echo agy;; esac; }
+l_service() { case $1 in codex) echo openai;; vibe) echo mistral;; agy) echo antigravity;; esac; }
+# sbx's stored secrets, one {...} per line. Only names and scopes are looked at (sbx masks the values).
+l_secrets() { local v; v=$(l_sbx secret ls --json </dev/null | tr -d ' \r\n') || return 1; grep -oE '\{[^{}]*\}' <<<"$v" || true; }
+l_global_secret() { grep -F '"scope":"global"' <<<"$1" | grep -iF ":\"$2\""; }   # LIST SERVICE; prints it
+l_check_login() {   # HARNESS
+  local h=$1 v s
+  if [[ "$h" == claude ]]; then
+    grep -q '^CLAUDE_CODE_OAUTH_TOKEN=.' "$L_CLAUDE_ENV" 2>/dev/null || die "no Claude login for local sandboxes yet. In your own terminal, run: ap local login"
+    return 0
+  fi
+  v=$(l_secrets) || die "could not check sbx's stored secrets"
+  s=$(l_global_secret "$v" "$(l_service "$h")") || die "no $(l_title "$h") login for local sandboxes yet. In your own terminal, run: ap local login $h"
+  if [[ "$h" == codex ]] && ! grep -qi oauth <<<"$s"; then
+    echo "ap: note: sbx's openai secret does not look like a ChatGPT login; with an API key, codex bills your API account (to change: sbx secret rm openai, then ap local login codex)" >&2
+  fi
 }
 
 L_MODEL_RE='^[A-Za-z0-9][A-Za-z0-9._:/@+-]*(\[1m\])?$'
 # Write run N's files into DIR/runs/N.
-l_run_files() {   # DIR N ID KIND LIMIT MODEL EFFORT FRESH PROMPT_FILE
+l_run_files() {   # DIR N ID KIND LIMIT MODEL EFFORT FRESH PROMPT_FILE HARNESS
   local r="$1/runs/$2" root; root=$(l_files)
   mkdir -p "$r"; cp -- "$9" "$r/prompt.md"
-  printf 'KIND=%s\nLIMIT=%s\nMODEL=%s\nEFFORT=%s\nFRESH=%s\n' "$4" "$5" "$6" "$7" "$8" > "$r/opts"
+  printf 'KIND=%s\nLIMIT=%s\nMODEL=%s\nEFFORT=%s\nFRESH=%s\nHARNESS=%s\n' "$4" "$5" "$6" "$7" "$8" "${10}" > "$r/opts"
   sed -e "s|{{JOB_ID}}|$3|g; s|{{BRANCH}}|agent/$3|g; s|{{LIMIT}}|$(l_hm "$5")|g" "$root/instructions.md" > "$r/instructions.md"
 }
 l_send() { tar -C "$2" -cf - . | l_sbx exec --no-progress -i "ap-$1" bash -c "mkdir -p $L_SB_JOB && tar -xf - -C $L_SB_JOB"; }
 l_launch() {   # ID N KIND
   local e=()
-  [[ "$3" == script ]] || e=(--env-file "$(l_native "$L_CLAUDE_ENV")")   # reaches only the agent's process, no file in the sandbox
+  # The Claude token reaches only a Claude agent's process, and no file in the sandbox.
+  [[ "$3" == script || "$(l_harness "$1")" != claude ]] || e=(--env-file "$(l_native "$L_CLAUDE_ENV")")
   l_exec ${e[@]+"${e[@]}"} "ap-$1" bash "$L_SB_JOB/run.sh" launch "$2"
 }
+# "MODEL" of a claude job, "HARNESS MODEL" of another (default: the CLI's own model).
+l_what() { local h m; h=$(l_harness "$1"); m=$(l_get "$1" MODEL); if [[ "$h" == claude ]]; then echo "$m"; else echo "$h ${m:-default}"; fi; }
 l_line() {
-  local id=$1 what eff; what="$(l_get "$id" MODEL)"; eff=$(l_get "$id" EFFORT); eff=${eff:+/$eff}
+  local id=$1 what eff; what=$(l_what "$id"); eff=$(l_get "$id" EFFORT); eff=${eff:+/$eff}
   if [[ "$(l_get "$id" KIND)" == script ]]; then what=script; eff=""; fi
   echo "$id | local sandbox ($(l_get "$id" CPUS) cpu / $(l_get "$id" MEM) GB) | $what$eff | limit $(l_hm "$(l_get "$id" LIMIT)") | $(l_get "$id" STATE)"
 }
+# The kit agy sandboxes are made with: next to the installed files, or in the checkout.
+l_agy_kit() {
+  local d r; d=$(l_conf AGY_KIT)
+  if [[ -z "$d" ]]; then r=$(l_files); d=$r/../kits/antigravity-mixin; [[ -f "$d/agy-mixin.yaml" ]] || d=$r/../../kits/antigravity-mixin; fi
+  case $d in docker.io/*|dhi.io/*) echo "$d"; return 0;; esac
+  [[ -f "$d/agy-mixin.yaml" ]] || die "the agy kit is not there ($d). Rerun client/install-claude.sh from your agent-pool checkout, or: ap local set AGY_KIT DIR"
+  d=$(cd "$d" && pwd) || die "can't use the folder $d"
+  l_native "$d"
+}
+
 # Files that go into the sandbox: next to this one (a checkout: worker/ too), or as installed.
 l_files() { dirname "$(readlink -f "${BASH_SOURCE[0]}")"; }
 l_worker_file() { local r; r=$(l_files); if [[ -f "$r/$1" ]]; then echo "$r/$1"; else echo "$r/../../worker/$1"; fi; }
@@ -258,7 +301,7 @@ l_worker_file() { local r; r=$(l_files); if [[ -f "$r/$1" ]]; then echo "$r/$1";
 # Options shared by start and followup; sets O_*.
 l_opts() {
   local allow=$1; shift
-  O_DESC="" O_MODEL="" O_EFFORT="" O_LIMIT="" O_MSG=- O_KIND=agent O_RUN="" O_CPUS="" O_MEM="" O_SETUP="" O_UNTRACKED=false O_FRESH=0
+  O_DESC="" O_MODEL="" O_EFFORT="" O_LIMIT="" O_MSG=- O_KIND=agent O_RUN="" O_CPUS="" O_MEM="" O_SETUP="" O_UNTRACKED=false O_FRESH=0 O_HARNESS=""
   while (($#)); do
     case "$allow $1" in
       "start --local") shift; continue;;
@@ -271,7 +314,8 @@ l_opts() {
       *" --run") O_KIND=script; O_RUN=$2;;
       "start --brief-file"|"followup --message-file") O_MSG=$2;;
       "start --setup-file") O_SETUP=$2;; "start --cpus") O_CPUS=$2;; "start --mem") O_MEM=${2%[gG]};;
-      "start --harness") [[ "$2" == claude ]] || die "local sandboxes run Claude only for now (got --harness $2)";;
+      "start --harness") case $2 in claude|codex|vibe|agy) O_HARNESS=$2;; *) die "--harness: claude, codex, vibe or agy (got '$2')";; esac;;
+      "followup --harness") die "a followup keeps its job's harness";;
       "start --profile") case $2 in review|small) O_CPUS=${O_CPUS:-1}; O_MEM=${O_MEM:-2};; medium) O_CPUS=${O_CPUS:-2}; O_MEM=${O_MEM:-4};;
                            large) O_CPUS=${O_CPUS:-4}; O_MEM=${O_MEM:-8};; *) die "start --local: profiles: small, medium, large (or --cpus N --mem GB)";; esac;;
       *) die "$1 is not available for local sandboxes (docs/LOCAL.md lists what is)";;
@@ -279,9 +323,17 @@ l_opts() {
     shift 2
   done
   [[ -z "$O_MODEL" || "$O_MODEL" =~ $L_MODEL_RE ]] || die "invalid model '$O_MODEL'"
-  [[ "$O_EFFORT" =~ ^(low|medium|high|xhigh|max)?$ ]] || die "invalid effort '$O_EFFORT'"
   [[ -z "$O_LIMIT" || "$O_LIMIT" =~ ^[1-9][0-9]{0,5}$ ]] || die "--timeout: seconds, a whole number"
   [[ "$O_CPUS" =~ ^([1-9][0-9]?)?$ && "$O_MEM" =~ ^([1-9][0-9]?)?$ ]] || die "--cpus and --mem (GB): whole numbers from 1 to 99"
+}
+l_check_agent() {   # HARNESS MODEL EFFORT: what that agent accepts
+  local ok
+  case $1 in codex) ok="low medium high xhigh max ultra";; vibe) ok="low high max";; *) ok="low medium high xhigh max";; esac
+  [[ -z "$3" || ( "$3" != *" "* && " $ok " == *" $3 "* ) ]] || die "invalid effort '$3' for $1 (one of: $ok)"
+  [[ "$1" == claude || "$2" != *'['* ]] || die "invalid model '$2' for $1"
+}
+l_model_default() {   # HARNESS; empty: pass none
+  case $1 in claude) l_conf MODEL sonnet;; codex) l_conf CODEX_MODEL;; vibe) l_conf VIBE_MODEL mistral-5-flash;; agy) l_conf AGY_MODEL;; esac
 }
 l_message() {   # FILE: the brief or message
   if [[ "$O_KIND" == script ]]; then printf '%s\n' "$O_RUN" > "$1"
@@ -292,15 +344,20 @@ l_message() {   # FILE: the brief or message
 l_start() {
   l_opts start "$@"
   git rev-parse --verify -q HEAD >/dev/null 2>&1 || die "run inside a git repository with at least one commit"
-  local model limit cpus mem tmp id repo ut root sb gh out snap
-  model=${O_MODEL:-$(l_conf MODEL sonnet)}; limit=${O_LIMIT:-$(l_conf LIMIT 10800)}; cpus=${O_CPUS:-$(l_conf CPUS 2)}; mem=${O_MEM:-$(l_conf MEM_GB 4)}
+  local h model limit cpus mem tmp id repo ut root sb gh out snap kit="" agent=()
+  h=${O_HARNESS:-claude}; model=${O_MODEL:-$(l_model_default "$h")}
+  l_check_agent "$h" "$model" "$O_EFFORT"
+  limit=${O_LIMIT:-$(l_conf LIMIT 10800)}; cpus=${O_CPUS:-$(l_conf CPUS 2)}; mem=${O_MEM:-$(l_conf MEM_GB 4)}
   root=$(l_files); repo=$(git rev-parse --show-toplevel)
   tmp=$(mktemp -d); CLEAN_DIR=$tmp; mkdir "$tmp/in"; l_message "$tmp/brief.md"
   [[ -z "$O_SETUP" ]] || cp -- "$O_SETUP" "$tmp/in/setup.sh"
   [[ "$(git rev-parse --is-shallow-repository)" != true ]] || die "this is a shallow clone, whose history can't be sent. Run first: git fetch --unshallow"
   l_init
-  [[ "$O_KIND" == script ]] || l_check_login
-  l_lock; l_check_host; l_room "" "$mem"
+  if [[ "$h" == agy ]]; then kit=$(l_agy_kit) || exit 2; fi
+  [[ "$O_KIND" == script || "$h" != claude ]] || l_check_login "$h"
+  l_lock; l_check_host
+  [[ "$O_KIND" == script || "$h" == claude ]] || l_check_login "$h"   # asks sbx: after its checks
+  l_room "" "$mem"
   ut=$(git ls-files --others --exclude-standard | sed -n 1,20p)
   if [[ -n "$ut" ]] && ! $O_UNTRACKED; then
     echo "ap: note: untracked files are NOT sent; add them with 'git add', or pass --include-untracked:" >&2; sed 's/^/ap:         /' <<<"$ut" >&2
@@ -312,13 +369,23 @@ l_start() {
   snap=$(snapshot_commit "$O_UNTRACKED"); git update-ref "refs/agent-pool/local/$id" "$snap"
   git bundle create -q "$tmp/in/repo.bundle" "refs/agent-pool/local/$id" 2>/dev/null || die "could not pack the repository"
   cp "$(l_worker_file bootstrap.sh)" "$(l_worker_file git-guard.sh)" "$root/run.sh" "$tmp/in/"
-  l_run_files "$tmp/in" 1 "$id" "$O_KIND" "$limit" "$model" "$O_EFFORT" 0 "$tmp/brief.md"
+  l_run_files "$tmp/in" 1 "$id" "$O_KIND" "$limit" "$model" "$O_EFFORT" 0 "$tmp/brief.md" "$h"
   l_set "$id" STATE starting STARTER "$(l_proc $$)" KIND "$O_KIND" DESC "${O_DESC:-$(grep -m1 '[^[:space:]]' "$tmp/brief.md" | cut -c1-100)}" LABEL "$(label)" REPO "$repo" GITDIR "$(l_gitdir)" \
-    MODEL "$model" EFFORT "$O_EFFORT" LIMIT "$limit" JOB_LIMIT "$limit" CPUS "$cpus" MEM "$mem" CREATED "$(date +%s)" RUNS 1
+    HARNESS "$h" MODEL "$model" EFFORT "$O_EFFORT" LIMIT "$limit" JOB_LIMIT "$limit" CPUS "$cpus" MEM "$mem" CREATED "$(date +%s)" RUNS 1
+  [[ "$O_KIND" == script ]] || l_set "$id" TALKED 1   # there is a conversation from now on
 
   echo "ap: creating a local sandbox ..." >&2
   # No folder of this computer is given to it (no PATH argument): it only gets the bundle.
-  out=$(l_sbx create --name "$sb" --cpus "$cpus" --memory "${mem}g" --skills off --no-progress claude </dev/null 2>&1) || die "could not create the sandbox: $(tail -3 <<<"$out")"
+  case $h in
+    claude|codex) agent=("$h");;
+    vibe) agent=(-t "$(l_conf VIBE_TEMPLATE "$L_VIBE_TEMPLATE")" "$L_VIBE_KIT");;
+    agy) agent=(--kit "$kit" -e AGY_CLI_DISABLE_AUTO_UPDATE=true -e "SSH_CONNECTION=sandbox 0 sandbox 0" shell);;
+  esac
+  if ! out=$(l_sbx create --name "$sb" --cpus "$cpus" --memory "${mem}g" --skills off --no-progress "${agent[@]}" </dev/null 2>&1); then
+    case "$h $(uname -m)" in "agy arm"*|"agy aarch64") out="$out
+ap: (the agy kit is for linux/amd64 only)";; esac
+    die "could not create the sandbox: $(tail -3 <<<"$out")"
+  fi
   # Detached: otherwise sbx stops it about 30 s after the last command, whatever still runs in it.
   out=$(l_sbx run -d --name "$sb" </dev/null 2>&1) || die "could not start the sandbox: $(tail -3 <<<"$out")"
   l_exec "$sb" bash -c '! ssh-add -l >/dev/null 2>&1' || die "the sandbox can use this computer's ssh keys; not starting. Run: ap local setup"
@@ -337,26 +404,36 @@ l_start() {
 }
 
 l_followup() {
-  local id=$1 tmp n model effort limit kind; shift
-  l_opts followup "$@"; l_init
+  local id=$1 tmp n model effort limit kind h; shift
+  l_opts followup "$@"; h=$(l_harness "$id"); l_check_agent "$h" "$O_MODEL" "$O_EFFORT"; l_init
   l_lock; l_check_host; l_jlock "$id" || exit 1; l_refresh "$id" || exit 1
   case "$(l_get "$id" STATE)" in running|starting) die "$id is still running; wait for it first (local jobs have no followup queue)";; esac
   l_exec "ap-$id" test -f "$L_SB_JOB/ready" || die "the sandbox of $id was never set up completely; delete it and start a new job"
   tmp=$(mktemp -d); CLEAN_DIR=$tmp; mkdir "$tmp/in"; l_message "$tmp/msg.md"
-  [[ "$O_KIND" == script ]] || l_check_login
+  [[ "$O_KIND" == script ]] || l_check_login "$h"
   l_room "$id" "$(l_get "$id" MEM)"
   n=$(( $(l_get "$id" RUNS) + 1 )); kind=$O_KIND
   model=${O_MODEL:-$(l_get "$id" MODEL)}; effort=${O_EFFORT:-$(l_get "$id" EFFORT)}; limit=${O_LIMIT:-$(l_get "$id" JOB_LIMIT)}   # one short run must not shorten all later ones
+  # Vibe takes model and thinking level for a new conversation only.
+  if [[ "$h" == vibe && "$(l_get "$id" TALKED)" == 1 && ! ( "$kind" == agent && $O_FRESH == 1 ) ]]; then
+    if [[ "$model" != "$(l_get "$id" MODEL)" || "$effort" != "$(l_get "$id" EFFORT)" ]]; then
+      model=$(l_get "$id" MODEL); effort=$(l_get "$id" EFFORT)
+      echo "ap: note: a Vibe session keeps its model and effort ($model${effort:+/$effort}); yours are ignored. For a new conversation with them: --fresh" >&2
+    fi
+  fi
   if [[ "$kind" == agent ]]; then
     printf '\n\n---\n(agent-pool) This is run %s of this job, in the same sandbox. Before you finish, write a fresh %s/result.md for THIS run.\n' "$n" "$L_SB_JOB" >> "$tmp/msg.md"
+    # claude and vibe get the time limit with their instructions on every run, these two only at the start.
+    [[ "$h" != codex && "$h" != agy ]] || printf 'This run may take %s. Earlier time limits no longer apply.\n' "$(l_hm "$limit")" >> "$tmp/msg.md"
     if [[ $O_FRESH == 1 && -s "$L_JOBS/$id/result.$((n - 1)).md" ]]; then { printf '\nThe previous run'"'"'s result.md, for context:\n\n'; cat "$L_JOBS/$id/result.$((n - 1)).md"; } >> "$tmp/msg.md"; fi
   fi
-  l_run_files "$tmp/in" "$n" "$id" "$kind" "$limit" "$model" "$effort" "$O_FRESH" "$tmp/msg.md"
+  l_run_files "$tmp/in" "$n" "$id" "$kind" "$limit" "$model" "$effort" "$O_FRESH" "$tmp/msg.md" "$h"
   l_sbx run -d --name "ap-$id" </dev/null >/dev/null 2>&1 || die "could not start the sandbox of $id"
   # A followup that did not get started before may have left files of the same run number.
   l_exec "ap-$id" rm -rf "$L_SB_JOB/runs/$n" && l_send "$id" "$tmp/in" || die "could not send the message to the sandbox"
   # Recorded before the launch: if ap is killed right after it, the run is still known.
   l_set "$id" STATE running RUNS "$n" KIND "$kind" MODEL "$model" EFFORT "$effort" LIMIT "$limit" REASON "" ${O_DESC:+DESC "$O_DESC"}
+  [[ "$kind" == script ]] || l_set "$id" TALKED 1
   if ! l_launch "$id" "$n" "$kind"; then   # or only its answer got lost
     l_refresh "$id" || die "no answer from the sandbox; see: ap result $id"
     [[ "$(l_get "$id" REASON)" != "$L_NOT_STARTED" ]] || die "could not start the agent in the sandbox"
@@ -371,7 +448,7 @@ l_result() {
   echo "job $id: $s | local | runs $(l_get "$id" RUNS) | $(l_get "$id" DESC)"
   v=$(l_get "$id" REASON); [[ -z "$v" ]] || echo "reason: $v"
   case $s in running|starting) echo "still running"; return 0;; esac
-  v=$(l_get "$id" USAGE); [[ -z "$v" ]] || echo "last run: $(l_get "$id" MODEL) | $v | $(l_get "$id" SECS)s"
+  v=$(l_get "$id" USAGE); [[ -z "$v" ]] || echo "last run: $(l_what "$id") | $v | $(l_get "$id" SECS)s"
   if [[ "$(l_get "$id" COMMITS)" != 1 ]]; then echo "branch: no commits"
   elif [[ "$(l_get "$id" FETCHED)" == 1 ]]; then echo "branch: sandbox/agent/$id (in $(l_get "$id" REPO); review: git diff HEAD...sandbox/agent/$id)"
   else echo "branch: not in your repository yet; run inside it: ap fetch $id"; fi
@@ -477,6 +554,8 @@ l_setup() {
   l_status
 }
 l_login() {
+  local h=${1:-claude}
+  case $h in claude) ;; codex|vibe|agy) l_login_other "$h"; return;; *) die "local login [claude|codex|vibe|agy]";; esac
   [[ -t 0 ]] || die "local login: run this in your own terminal (it asks for a token)"
   echo "Get a token for your Claude subscription in another terminal with: claude setup-token"
   command -v claude >/dev/null || echo "(claude is not on this shell's PATH; install Claude Code, or run its program by its full path)"
@@ -485,6 +564,38 @@ l_login() {
   mkdir -p "$L_HOME"; ( umask 077; printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' "$t" > "$L_CLAUDE_ENV.tmp" ); mv "$L_CLAUDE_ENV.tmp" "$L_CLAUDE_ENV"
   echo "stored in $L_CLAUDE_ENV"
 }
+# The other logins are sbx's own: ap runs its command (or prints it) and never sees the value.
+l_login_other() {
+  local h=$1 kit c=() shown tmp rc=0
+  l_init
+  case $h in
+    codex) c=(secret set openai --oauth); shown="sbx secret set openai --oauth"
+           echo "Codex: log in with your ChatGPT account (not an API key, which would bill the API).";;
+    vibe) c=(secret set mistral); shown="sbx secret set mistral"
+          echo "Vibe: you need a Vibe API key (https://chat.mistral.ai/code/extensions, Advanced). sbx asks for it.";;
+    agy) kit=$(l_agy_kit) || exit 2
+         c=(run --name ap-agy-login -e AGY_CLI_DISABLE_AUTO_UPDATE=true -e "SSH_CONNECTION=sandbox 0 sandbox 0" --kit "$kit" shell -- agy)
+         shown="sbx run --name ap-agy-login -e AGY_CLI_DISABLE_AUTO_UPDATE=true -e \"SSH_CONNECTION=sandbox 0 sandbox 0\" --kit \"$kit\" shell -- agy"
+         echo "agy: sbx starts a scratch sandbox. Allow the antigravity credential if it asks, open the printed Google URL,"
+         echo "     approve, paste the localhost:36742 URL or code back, then leave agy (/exit).";;
+  esac
+  if [[ ! -t 0 || ! -t 1 ]]; then
+    echo "In your own terminal, run:"
+    echo "  $shown"
+    [[ "$h" != agy ]] || printf '%s\n' "(in an empty folder, so that nothing of yours is shared with it; afterwards: sbx rm ap-agy-login)"
+    echo "Then check with: ap local   (ap uses the sbx storage folder shown there: SANDBOXES_STORAGE_ROOT)"
+    return 0
+  fi
+  echo "running: $shown"
+  if [[ "$h" != agy ]]; then l_env "${c[@]}" || die "that did not work; run it yourself: $shown"; return 0; fi
+  [[ "$(l_sbx settings get ssh.agentForwardingEnabled </dev/null | tr -d '\r')" == false ]] || die "sandboxes could use the ssh keys of this computer. Run first: ap local setup"
+  l_sbx rm --force ap-agy-login >/dev/null 2>&1 </dev/null || true
+  tmp=$(mktemp -d); CLEAN_DIR=$tmp
+  ( cd "$tmp" && l_env "${c[@]}" ) || rc=$?   # an empty folder: `sbx run` shares the current one
+  l_sbx rm --force ap-agy-login >/dev/null 2>&1 </dev/null || true
+  local v; v=$(l_secrets) && l_global_secret "$v" antigravity >/dev/null || die "no agy login was stored (sbx run ended with $rc); try again, or run it yourself: $shown"
+  echo "agy login stored"
+}
 l_status() {
   l_init; local v
   echo "sbx: $(l_sbx version </dev/null 2>/dev/null | head -1 | tr -d '\r')"
@@ -492,21 +603,30 @@ l_status() {
   v=$(l_sbx settings get ssh.agentForwardingEnabled </dev/null 2>/dev/null | tr -d '\r') || v="?"
   case $v in false) echo "ssh keys of this computer: not available in sandboxes";; *) echo "ssh keys of this computer: AVAILABLE in sandboxes; run: ap local setup";; esac
   if grep -q '^CLAUDE_CODE_OAUTH_TOKEN=.' "$L_CLAUDE_ENV" 2>/dev/null; then echo "Claude login: stored"; else echo "Claude login: missing; in your own terminal, run: ap local login"; fi
+  local h list known=true; list=$(l_secrets 2>/dev/null) || known=false
+  for h in codex vibe agy; do
+    if ! $known; then echo "$(l_title "$h") login: unknown (sbx can't list its secrets)"
+    elif l_global_secret "$list" "$(l_service "$h")" >/dev/null; then echo "$(l_title "$h") login: stored"
+    else echo "$(l_title "$h") login: missing; in your own terminal, run: ap local login $h"; fi
+  done
   echo "limits: $(l_conf MAX_JOBS 1) job(s) at a time, default $(l_conf CPUS 2) cpu / $(l_conf MEM_GB 4) GB, model $(l_conf MODEL sonnet), run limit $(l_hm "$(l_conf LIMIT 10800)")"
   l_list
 }
 l_cmd() {
   local sub=${1:-status}; shift || true
   case $sub in
-    status) l_status;; setup) l_setup "$@";; login) l_login;; list) l_list;;
+    status) l_status;; setup) l_setup "$@";; login) l_login "$@";; list) l_list;;
     set) case "${1:-} ${2:-}" in
            MAX_JOBS\ [1-9]|CPUS\ [1-9]|CPUS\ [1-9][0-9]|MEM_GB\ [1-9]|MEM_GB\ [1-9][0-9]) ;;
            ALLOW_GITHUB\ yes|ALLOW_GITHUB\ no) ;;
            LIMIT\ *) [[ "$2" =~ ^[1-9][0-9]{0,5}$ ]] || die "local set LIMIT SECS";;
            MODEL\ *) [[ "$2" =~ $L_MODEL_RE ]] || die "local set MODEL NAME";;
-           *) die "local set MAX_JOBS|CPUS|MEM_GB|LIMIT|MODEL|ALLOW_GITHUB VALUE (storage: ap local setup --storage DIR)";; esac
-         l_conf_set "$1" "$2"; echo "$1=$2";;
-    *) die "local: status | setup [--storage DIR] | login | list | set KEY VALUE";;
+           CODEX_MODEL\ *|VIBE_MODEL\ *|AGY_MODEL\ *) [[ -z "${2:-}" || ( "$2" =~ $L_MODEL_RE && "$2" != *'['* ) ]] || die "local set $1 NAME ('' for the default)";;
+           VIBE_TEMPLATE\ *) [[ -z "${2:-}" || "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]] || die "local set VIBE_TEMPLATE IMAGE ('' for the default)";;
+           AGY_KIT\ *) ;;
+           *) die "local set MAX_JOBS|CPUS|MEM_GB|LIMIT|MODEL|CODEX_MODEL|VIBE_MODEL|AGY_MODEL|VIBE_TEMPLATE|AGY_KIT|ALLOW_GITHUB VALUE (storage: ap local setup --storage DIR)";; esac
+         l_conf_set "$1" "${2:-}"; echo "$1=${2:-}";;
+    *) die "local: status | setup [--storage DIR] | login [claude|codex|vibe|agy] | list | set KEY VALUE";;
   esac
 }
 # ap COMMAND l-ID ...
