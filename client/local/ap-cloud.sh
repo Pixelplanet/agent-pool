@@ -413,11 +413,14 @@ c_room() {   # ID: room for one more cloud job (not counting ID)? Counted by boo
 c_secrets() { local v; v=$(l_sbx secret ls --json </dev/null 2>/dev/null) || return 1; v=$(tr -d ' \t\r\n' <<<"$v"); [[ "$v" == "["* || "$v" == "{"* ]] && printf '%s\n' "$v"; }
 # Without the entries of single sandboxes: what every new sandbox gets.
 c_shared() { sed -E 's/\{[^{}]*"scope":"sandbox[^{}]*\}//g' <<<"$1"; }
-c_why() { l_sbx secret ls </dev/null 2>&1 | l_clean | tail -n 2; }
+# May this account use cloud sandboxes? `ls` and `secret ls` also answer without a subscription; `policy ls` doesn't.
+c_access() { l_sbx policy ls </dev/null >/dev/null 2>&1; }
+c_why() { l_sbx policy ls </dev/null 2>&1 | l_clean | tail -n 2; }
 c_check_host() {
   local v
-  v=$(c_secrets) || die "cloud sandboxes can't be used: $(c_why)
+  c_access || die "cloud sandboxes can't be used: $(c_why)
 ap: sign in with 'sbx login'; they need a Docker Sandboxes subscription (docs/CLOUD.md, ap cloud)"
+  v=$(c_secrets) || die "could not check the cloud's stored secrets"
   # With a GitHub secret the agent could push with the user's rights.
   v=$(c_shared "$v")
   if [[ "$(l_conf ALLOW_GITHUB no)" != yes ]] && grep -qi github <<<"$v"; then
@@ -460,7 +463,7 @@ c_status() {
   l_mode cloud
   if [[ -z "$(l_conf CLOUD_BUDGET)" ]]; then echo "cloud sandboxes: off (to turn them on: ap local set CLOUD_BUDGET 5)"
   else echo "cloud sandboxes: on | default type $(l_conf CLOUD_TYPE small), run limit $(l_hm "$(l_conf CLOUD_LIMIT 3600)"), $(l_conf CLOUD_MAX_JOBS 1) job(s) at a time"; fi
-  if c_secrets >/dev/null; then echo "Docker account: signed in, cloud access works"
+  if c_access; then echo "Docker account: signed in, cloud access works"
     if c_codex_secret >/dev/null; then echo "Codex login (cloud): stored"; else echo "Codex login (cloud): missing; sbx --cloud secret set openai --oauth"; fi
   else echo "Docker account: cloud sandboxes NOT usable (signed in? subscribed?): $(c_why)"; fi
   if grep -q '^CLAUDE_CODE_OAUTH_TOKEN=.' "$L_CLAUDE_ENV" 2>/dev/null; then echo "Claude login: stored"; else echo "Claude login: missing; in your own terminal, run: ap local login"; fi

@@ -13,7 +13,7 @@ while [[ "${1:-}" == --no-input || "${1:-}" == --cloud ]]; do [[ "$1" != --cloud
 cmd=$1; shift
 
 # --- cloud sandboxes (sbx --cloud): a store of their own, $FAKE_SBX_DIR.cloud/NAME/{state,expires,left,type,home} ---
-# Switches for tests:  FAKE_CLOUD_NOSUB=1      no subscription: commands fail, `ls --json` still prints []
+# Switches for tests:  FAKE_CLOUD_NOSUB=1      no subscription: commands fail; `ls --json` and `secret ls` still answer
 #   FAKE_CLOUD_LS=garbage|fail   FAKE_CLOUD_TTL=garbage|none|nanos   FAKE_CLOUD_EXTEND=fail
 #     comma|unnamed: every sandbox shown as stopped, in a listing with a trailing comma / an entry without a name
 #     empty|other: what another account shows: nothing, or its own sandboxes
@@ -101,8 +101,9 @@ if [[ -n "$cloud" ]]; then
       [[ "$1" == --force ]] || { echo "error: fake: rm needs --force here" >&2; exit 1; }; shift
       case ${FAKE_CLOUD_RM:-} in fail) echo "error: request failed" >&2; exit 1;; ignore) exit 0;; esac
       for n in "$@"; do [[ "$n" != --all && -d "$CD/$n" ]] || { echo "error: sandbox not found" >&2; exit 1; }; rm -rf "${CD:?}/$n"; done;;
-    secret)
-      nosub
+    policy) nosub; echo "default: balanced";;
+    secret)   # as in real sbx, `secret ls` answers without a subscription too
+      [[ $1 == ls ]] || nosub
       touch "$CD/secrets"
       case $1 in
         set) [[ "$2" == openai ]] || cat >/dev/null; echo "$2 ${3:-global}" >> "$CD/secrets";;
