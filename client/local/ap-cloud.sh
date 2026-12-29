@@ -203,11 +203,11 @@ c_value() {   # JSON_LINES KEY: the first value of a field of that name
   awk -F'\t' -v k=".$2" 'substr($1, length($1) - length(k) + 1) == k {print $2; exit}' <<<"$1"
 }
 # The sandboxes of a listing, a line "NAME<tab>STATE" each. Fails unless every entry of it is understood: it
-# is a list, or {"sandboxes": list}, of objects that each have one name.
+# is a list, or {"sandboxes": list or null}, of objects that each have one name.
 c_listed() {   # JSON_LINES
   awk -F'\t' '
     NR == 1 { if ($2 == "{") r = ".sandboxes"; else if ($2 != "[") bad = 1 }
-    $1 == r && $2 == "[" { list = 1 }
+    $1 == r && ($2 == "[" || (r != "" && $2 == "=null")) { list = 1 }
     index($1, r ".") != 1 { next }
     { k = substr($1, length(r) + 2); f = ""; p = index(k, "."); if (p) { f = substr(k, p + 1); k = substr(k, 1, p - 1) } }
     k !~ /^[0-9]+$/ { bad = 1; next }

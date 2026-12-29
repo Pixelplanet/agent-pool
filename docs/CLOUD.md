@@ -70,7 +70,7 @@ Billed by the second while a sandbox runs; a stopped one costs no compute. If Do
   "Not listed" is no proof (a create that is still on its way, another Docker account, removed by hand): the booking
   then stays until its deadline and is counted in full. An answer `ap` can't read completely counts as "don't know".
 - **One booking, one job.** `CLOUD_MAX_JOBS` counts open bookings, so also a sandbox whose stop is not confirmed or
-  whose start failed. `ap cloud` shows them.
+  whose start failed. `ap cloud` shows them. (The short start that collects a result is not refused by this limit.)
 - **Looking is free.** `list`, `status`, `logs`, `cloud`, and `result` of a finished job never start a stopped sandbox.
 - **One exception, booked like any other:** if the deadline stopped a sandbox before `ap` collected the result,
   `wait`, `result`, `fetch`, `followup`, `stop` or `delete` starts it once (refused if the budget has no room for it) and

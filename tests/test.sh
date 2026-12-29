@@ -5543,6 +5543,7 @@ fresh
 listed() { bash "$T/c65.sh" "$ROOT" listed "$1" | tr '\t\n' ' ;'; }
 check "listing: a name with a prefix, any case of the state" is "$(listed '{"sandboxes":[{"name":"org/ap-x","status":"Running","t":{"name":"claude","status":"x"}}]}')" "ap-x running;"
 check "listing: an empty one" is "$(listed '[]')$(bash "$T/c65.sh" "$ROOT" listed '[]' && echo ok)" ok
+check "listing: an empty one as null" bash "$T/c65.sh" "$ROOT" listed '{"sandboxes":null}'
 for j in '[{"name":"a","status":"stopped",}]' '[{"name":"a"}] x' '[{"name":"a"}' '[{"status":"stopped"}]' '[{"name":"a"},1]' '{"items":[]}' '<html>' '[{"name" "a"}]'; do
   nope "listing not understood: $j" bash "$T/c65.sh" "$ROOT" listed "$j"
 done
