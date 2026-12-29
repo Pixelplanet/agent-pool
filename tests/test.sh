@@ -5125,6 +5125,7 @@ echo "65. ap start --cloud: jobs in Docker cloud sandboxes, and the protection o
 export AGENT_POOL_LOCAL_DIR="$T/cloud home" AGENT_POOL_LOCAL_POLL=0.2 AGENT_POOL_CLOUD_POLL=0.02
 C="$AGENT_POOL_LOCAL_DIR/local"; LEDGER="$AGENT_POOL_LOCAL_DIR/cloud.ledger"; CD="$FAKE_SBX_DIR.cloud"
 rm -rf "$CD"; mkdir -p "$CD" "$AGENT_POOL_LOCAL_DIR"; : > "$CD/starts"
+rm -f "$FAKE_SBX_DIR/secrets" "$FAKE_SBX_DIR/secret-store"; unset FAKE_SBX_OPENAI   # (its local job too: no secrets of earlier sections)
 echo "CLAUDE_CODE_OAUTH_TOKEN=cloudtok" > "$AGENT_POOL_LOCAL_DIR/claude.env"
 CP="$T/projC"; git init -q -b main "$CP"; cd "$CP"; echo base > README.md; git add -A; git commit -qm base
 cget() { sed -n "s/^$2=//p" "$C/$1/meta"; }
