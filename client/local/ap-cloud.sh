@@ -20,6 +20,7 @@ C_SKEW=120         # how far this computer's clock may be off
 C_GUARD=240        # no exec this close to the end of a booking: the sandbox could stop first, and exec restart it
 C_COLLECT=600      # needed by a start that only collects a result
 C_RESTART=3600     # the deadline a restarted sandbox may get (sbx's default): booked before the start
+C_MOST=22500       # the longest a sandbox of ap can be made for (6 h + 15 min)
 C_MAX_LIMIT=21600
 # Dollars per hour. CLOUD_PRICES overrides single ones: "small=0.15 xl=1.20"
 C_PRICES="micro=0.07 small=0.14 medium=0.28 large=0.56 xl=1.12 included=0"
@@ -240,21 +241,24 @@ c_confirm() {   # ID STATE...: wait until sbx says one of these
   done
   return 1
 }
-# Seconds until its deadline; while paused, what is left when it runs again (counted from the stop, or earlier).
+# Seconds until its deadline. For a stopped one: the most a start could give it. sbx says nothing about that then
+# ("expires_at": ""), and a start gives the full time it was made with again, not what was left (measured, sbx 0.57,
+# also after its deadline stopped it). No period in the ledger was booked for less than its sandbox could run.
 # Never less than the truth: from a time of day, C_SKEW is added.
 c_ttl() {   # ID
-  local out v since left
+  local out v left
   out=$(l_sbx ttl "ap-$1" --json </dev/null 2>/dev/null) && out=$(c_json <<<"$out") || return 1
   ! grep -q $'\\.no_deadline\t=true$' <<<"$out" || return 1
-  v=$(c_value "$out" remaining_seconds)
-  if [[ "$v" =~ ^=([0-9]{1,9})$ ]]; then echo "${BASH_REMATCH[1]}"; return 0; fi
-  v=$(c_value "$out" expires_at); left=$(c_time "${v#\"}") || return 1
   if grep -qE $'\\.(ttl_paused|stopped)\t=true$' <<<"$out"; then
-    # It stopped no earlier than ap asked it to, or than ap last saw it run.
-    since=$(l_get "$1" CREATED)
-    for v in "$(l_get "$1" RANAT)" "$(l_get "$1" STOPREQ)"; do [[ -z "$v" ]] || (( v <= ${since:-0} )) || since=$v; done
-  else since=$(c_now); fi
-  left=$(( left - ${since:-0} )); (( left > 0 )) || left=0
+    v=$(c_fold | awk -v id="$1" '$1 == id && $5 > m { m = $5 } END { print m + 0 }') || return 1
+    (( v > 0 )) || v=$C_MOST
+    echo "$v"; return 0
+  fi
+  for v in "$(c_value "$out" remaining_seconds)" "$(c_value "$out" expires_in_seconds)"; do
+    if [[ "$v" =~ ^=([0-9]{1,9})$ ]]; then echo "${BASH_REMATCH[1]}"; return 0; fi
+  done
+  v=$(c_value "$out" expires_at); left=$(c_time "${v#\"}") || return 1
+  left=$(( left - $(c_now) )); (( left > 0 )) || left=0
   echo $(( left + C_SKEW ))
 }
 c_no_ttl() {   # ID
@@ -312,8 +316,6 @@ c_wake() {   # ID NEED [COMMAND...]
   left=$(c_ttl "$id") || { c_no_ttl "$id"; return 1; }
   # (a restart may give it sbx's default, and takes a while)
   most=$(( left > need ? left : need )); (( most >= C_RESTART )) || most=$C_RESTART
-  # An earlier stop says nothing about this start, only that the sandbox ran until then.
-  start=$(l_get "$id" STOPREQ); [[ -z "$start" ]] || l_set "$id" RANAT "$start"
   l_set "$id" STOPREQ "" STARTREQ "$(c_now)"
   c_book "$id" "$type" $((most + C_SKEW)) || return 1
   L_WOKE=$id; l_set "$id" ASLEEP ""
@@ -321,7 +323,6 @@ c_wake() {   # ID NEED [COMMAND...]
   l_set "$id" STARTREQ "$(c_now)"
   if ! "$@"; then l_set "$id" STARTREQ "$(c_now)"; echo "ap: could not start the cloud sandbox of $id" >&2
   elif ! left=$(c_ttl "$id"); then c_no_ttl "$id"
-  elif ! l_set "$id" RANAT "$(c_now)"; then :
   # (what is left counts from now: the seconds the start took are billed too)
   elif ! c_book "$id" "$type" $(( $(c_now) - start + (left > need ? left : need) )); then :
   elif (( left < need )) && ! l_sbx ttl "+$((need - left))s" "ap-$id" >/dev/null 2>&1 </dev/null; then echo "ap: could not extend the deadline of the cloud sandbox of $id" >&2

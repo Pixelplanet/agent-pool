@@ -29,7 +29,7 @@ rfc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%S.123456789Z; }
 c_expire() {   # NAME: its deadline passed: stopped, nothing left
   local b="$CD/$1"
   [[ "$(cat "$b/state" 2>/dev/null)" == running ]] && (( $(date +%s) >= $(cat "$b/expires") )) || return 0
-  echo stopped > "$b/state"; echo 0 > "$b/left"
+  echo stopped > "$b/state"; cp "$b/ttl" "$b/left"   # (a start gives the full time again)
 }
 if [[ -n "$cloud" ]]; then
   mkdir -p "$CD"
@@ -65,7 +65,7 @@ if [[ -n "$cloud" ]]; then
       [[ ${FAKE_CLOUD_CREATE:-} != slow ]] || { echo "$name" > "$CD/creating"; sleep "${FAKE_CLOUD_SLOW:-3}"; }
       b="$CD/$name"; [[ ! -d "$b" ]] || { echo "error: name in use" >&2; exit 1; }
       mkdir -p "$b/home/agent"; echo running > "$b/state"; echo "$type" > "$b/type"; echo "$agent" > "$b/agent"
-      echo $(( $(date +%s) + ${ttl%s} )) > "$b/expires"
+      echo $(( $(date +%s) + ${ttl%s} )) > "$b/expires"; echo "${ttl%s}" > "$b/ttl"
       printf '%s\n' "--name $name --type $type --ttl $ttl --on-timeout $timeout $agent" > "$b/create-args"
       [[ ${FAKE_CLOUD_CREATE:-} != lost ]] || { echo "error: connection reset" >&2; exit 1; }
       echo "sbx_01$name";;
@@ -82,8 +82,9 @@ if [[ -n "$cloud" ]]; then
         garbage) echo "expires in a while";;
         none) echo '{"no_deadline": true, "expires_at": ""}';;
         nanos) echo '{"remaining": 5000000000}';;
-        *) paused=false; [[ "$(cat "$b/state")" == running ]] || paused=true
-           jq -n --arg e "$(rfc "$(cat "$b/expires")")" --argjson p $paused '{sandbox_id: "sbx_01", expires_at: $e, on_timeout: "stop", ttl_paused: $p, stopped: $p, no_deadline: false}';;
+        *) e=$(cat "$b/expires")   # the real answers of sbx 0.57; FAKE_CLOUD_TTL=time: without the seconds
+           if [[ "$(cat "$b/state")" != running ]]; then echo '{"id": "sbx_01", "stopped": true, "ttl_paused": true, "expires_at": "", "max_remaining_seconds": 0}'
+           else jq -n --arg e "$(rfc "$e")" --argjson s "$((e - $(date +%s)))" --arg t "${FAKE_CLOUD_TTL:-}" '{id: "sbx_01", stopped: false, ttl_paused: false, no_deadline: false, expires_at: $e, expires_in_seconds: $s, max_remaining_seconds: 86371} | if $t == "time" then del(.expires_in_seconds) else . end'; fi;;
       esac;;
     stop)
       nosub
@@ -93,8 +94,7 @@ if [[ -n "$cloud" ]]; then
         c_expire "$n"
         [[ ${FAKE_CLOUD_STOP:-} != stopping ]] || { echo stopping > "$b/state"; continue; }
         if [[ "$(cat "$b/state")" != stopped ]]; then
-          left=$(( $(cat "$b/expires") - $(date +%s) )); (( left > 0 )) || left=0
-          echo "$left" > "$b/left"; echo stopped > "$b/state"
+          cp "$b/ttl" "$b/left"; echo stopped > "$b/state"
         fi
       done;;
     rm)

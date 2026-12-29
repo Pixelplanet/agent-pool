@@ -62,7 +62,8 @@ Billed by the second while a sandbox runs; a stopped one costs no compute. If Do
   15 minutes)) into `~/.agent-pool/cloud.ledger`. It is refused if what was spent this month, plus everything reserved,
   plus this, is more than `CLOUD_BUDGET`. After the run only the time it actually took is counted.
 - **A restart is booked for the most it could get.** Before a stopped sandbox is started (followup, or collecting a
-  result), `ap` books at least one hour (sbx's default deadline) plus 2 minutes, and lowers it to the real deadline
+  result), `ap` books the longest it was booked for before (sbx gives a restarted sandbox its full time again, not what
+  was left), at least one hour, plus 2 minutes, and lowers it to the real deadline
   right after. So a short followup or a collection needs that much room in the budget for a moment.
 - **A hard end.** Every sandbox is made with a deadline (`--ttl`, `--on-timeout stop`): run limit + 15 minutes. It holds
   if `ap` is killed or your computer is off. A followup extends it only as far as what is booked.
