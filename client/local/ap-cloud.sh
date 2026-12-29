@@ -274,6 +274,14 @@ c_ttl() {   # ID
   left=$(( left - $(c_now) )); (( left > 0 )) || left=0
   echo $(( left + C_SKEW ))
 }
+# Does the time of day of its deadline fit the seconds left? (Nothing to compare: yes.)
+c_clock() {   # ID SECONDS_LEFT
+  local out v off
+  out=$(l_sbx ttl "ap-$1" --json </dev/null 2>/dev/null) && out=$(c_json <<<"$out") || return 0
+  v=$(c_value "$out" expires_at) && v=$(c_time "${v#\"}") || return 0
+  off=$(( v - $(c_now) - $2 )); (( off < 0 )) && off=$(( -off ))
+  (( off <= 3 * C_SKEW ))
+}
 c_no_ttl() {   # ID
   local v; v=$(l_sbx ttl "ap-$1" --json </dev/null 2>&1 | l_clean | tr '\n' ' ' | cut -c1-200) || true
   echo "ap: could not read the deadline of the cloud sandbox of $1 (sbx --cloud ttl says: $v)" >&2
@@ -354,6 +362,7 @@ c_check_new() {   # ID SECONDS T0
   c_confirm "$1" running || { s=$(c_state "$1"); die "sbx --cloud ls does not show the new sandbox as running (ap reads: $s); not using it. ap may not understand this version of sbx"; }
   left=$(c_ttl "$1") || { c_no_ttl "$1"; die "not using a sandbox whose deadline ap can't read"; }
   (( left <= $2 + 2 * C_SKEW && left + $(c_now) >= $3 + $2 - 10 )) || die "the new sandbox ends in about $((left - C_SKEW)) s, not $2 s after its start; not using it (is this computer's clock right?)"
+  c_clock "$1" "$left" || die "this computer's clock and sbx's deadline are far apart: the booking would land in the wrong month. Set the clock right; not using the new sandbox"
   read -r start _ <<<"$(c_open "$1")"
   c_fix "$1" $(( $(c_now) - start + left )) || die "could not write the cloud ledger"
 }
@@ -444,7 +453,7 @@ c_room() {   # ID: room for one more cloud job (not counting ID)? Counted by boo
 # --- Docker's hosted models (--provider docker): paid per token, from a credit of their own ---
 # What a run will use is not known before. So each run gets a cap: it is booked before the run, and run.sh ends the
 # run when what it used reaches it. After the run the real use counts; without a final report of it (a run that was
-# stopped, timed out or hit the cap) the whole cap does.
+# stopped, timed out or hit the cap) the whole cap does, or more if more is known.
 # A line: ID RUN YYYY-MM MICRODOLLARS r(eserved)|s(pent) . Only appended to; the last line of a run counts.
 M_LEDGER=$L_HOME/cloud-models.ledger
 # NAME=ID=INPUT/CACHED/OUTPUT, dollars per million tokens (docker.com/products/docker-sandboxes, 2026-12-29). The
@@ -483,6 +492,7 @@ m_cap() {   # what the next run may use: the cap of a run, or what is left of th
   local budget cap sums spent res left
   budget=$(m_budget) && sums=$(m_sums) || return 1
   cap=$(c_micro "$(l_conf CLOUD_MODEL_RUN 1)") || { echo "ap: CLOUD_MODEL_RUN in $L_CONF is not an amount" >&2; return 1; }
+  (( cap >= M_MIN )) || { echo "ap: CLOUD_MODEL_RUN in $L_CONF is less than $(c_usd "$M_MIN"), too little for a run" >&2; return 1; }
   read -r spent res <<<"$sums"; left=$((budget - spent - res)); (( cap <= left )) || cap=$left
   (( cap >= M_MIN )) || { echo "ap: over the budget for Docker's hosted models: $(c_usd "$spent") spent + $(c_usd "$res") reserved this month, CLOUD_MODEL_BUDGET is $(c_usd "$budget")" >&2; return 1; }
   echo "$cap"

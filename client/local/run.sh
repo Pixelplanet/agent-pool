@@ -94,15 +94,18 @@ succeeded() {   # claude: the last result counts. The others: something says it 
 # Docker's hosted models: what a run used, in millionths of a dollar, by the prices ap sent (PRICES in opts; a model
 # without one counts as the dearest). total: the final report, which covers the whole conversation so far; live: the
 # messages so far, whose output counts are too low, so the text is measured as well.
-hosted_cost() {   # total|live
+hosted_cost() {   # total|live [PRICES]
   [[ -s "$d/log.jsonl" ]] || return 0
-  jq -nrR --arg p "$(opt PRICES)" --arg how "$1" '
+  jq -nrR --arg p "${2:-$(opt PRICES)}" --arg how "$1" '
     ($p | split(" ") | map(select(. != "") | split("=") | {key: .[0], value: (.[1] | split("/") | map(tonumber))}) | from_entries) as $t
     | ([$t[]] | transpose | map(max)) as $top
     | def cost($m; $i; $c; $o): ($t[$m | sub("\\[1m\\]$"; "")] // $top) as $x | $i * $x[0] + $c * $x[1] + $o * $x[2];
     [inputs | fromjson? | objects] as $l
     | if $how == "total" then
-        ($l | map(select(.type == "result" and (.modelUsage | type) == "object" and (.modelUsage | length) > 0)) | last) // empty
+        # (refused at the first request: a report without any model or token)
+        ($l | map(select(.type == "result" and (.modelUsage | type) == "object" and ((.modelUsage | length) > 0
+          or ((.usage | type) == "object" and ([.usage | .input_tokens, .output_tokens, .cache_read_input_tokens, .cache_creation_input_tokens | . // 0] | add) == 0
+            and ([$l[] | select(.type == "assistant") | .message.usage // {} | (.input_tokens // 0) + (.output_tokens // 0)] | add // 0) == 0)))) | last) // empty
         | [.modelUsage | to_entries[] | .key as $k | .value | cost($k; (.inputTokens // 0) + (.cacheCreationInputTokens // 0); .cacheReadInputTokens // 0; .outputTokens // 0)]
       else [$l | map(select(.type == "assistant") | .message) | group_by(.id)[]
         | (map(.content[]? | (.text // .thinking // (.input | tojson)) | length) | add // 0) as $n
@@ -209,6 +212,7 @@ turn() {   # SESSION SECONDS: one call of the agent
   timeout --kill-after=30 "$2" "${a[@]}" <"$feed" >"$d/log.jsonl" 2>>"$d/err.txt" & p=$!
   while kill -0 "$p" 2>/dev/null; do
     sleep "${AP_COST_POLL:-3}"; c=$(hosted_cost live)
+    kill -0 "$p" 2>/dev/null || break   # it ended by itself
     [[ "$c" =~ ^[0-9]+$ ]] && (( c >= cap )) || continue
     echo 1 > "$d/costcap"; echo "agent-pool: this run reached its cap for the model's cost" >>"$d/err.txt"
     kill -TERM "$p"; break   # (timeout passes it on, and kills after 30 s)
@@ -308,14 +312,20 @@ case $cmd in
     cost=""
     if [[ -n "$(opt PRICES)" ]]; then
       [[ ! -e "$d/costcap" ]] || echo "COSTCAP=1"
-      cost=$(hosted_cost total)
-      if [[ -n "$cost" ]]; then   # minus what this conversation had used before
-        s=$(events session | tail -n 1); b=""
-        for ((i = n - 1; i > 0 && ${#b} == 0; i--)); do
-          [[ -z "$s" || "$(d=$J/runs/$i; events session | tail -n 1)" != "$s" ]] || b=$(d=$J/runs/$i; hosted_cost total)
+      p=$(opt PRICES); cost=$(hosted_cost total "$p")
+      if [[ -n "$cost" ]]; then   # minus what this conversation had used before, all at today's prices
+        s=$(events session | tail -n 1); b=0
+        for ((i = n - 1; i > 0; i--)); do
+          [[ -n "$s" && "$(d=$J/runs/$i; events session | tail -n 1)" == "$s" ]] || continue
+          v=$(d=$J/runs/$i; hosted_cost total "$p")
+          if [[ "$v" =~ ^[1-9][0-9]*$ ]]; then b=$((b + v)); break; fi   # (covers the runs before it)
+          v=$(d=$J/runs/$i; hosted_cost live "$p"); [[ ! "$v" =~ ^[0-9]+$ ]] || b=$((b + v))   # it had no report
         done
-        [[ -z "$b" ]] || (( cost < b )) || cost=$((cost - b))
+        (( cost < b )) || cost=$((cost - b))
         echo "SPENT=$cost"
+      elif [[ -f "$d/opts" && ! -e "$d/started" && ! -e "$d/log.jsonl" ]]; then echo "SPENT=0"   # never started
+      else   # no report: the cap counts, or what is known to be more
+        cost=$(hosted_cost live "$p"); [[ ! "$cost" =~ ^[0-9]+$ ]] || (( cost <= $(opt MAXCOST) )) || echo "SPENT=$cost"
       fi
     fi
     [[ "$h" == claude ]] || echo "ERROR=$(events error | tail -n 1)"

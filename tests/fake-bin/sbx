@@ -85,7 +85,7 @@ if [[ -n "$cloud" ]]; then
         nanos) echo '{"remaining": 5000000000}';;
         *) e=$(cat "$b/expires")   # the real answers of sbx 0.57; FAKE_CLOUD_TTL=time: without the seconds
            if [[ "$(cat "$b/state")" != running ]]; then echo '{"id": "sbx_01", "stopped": true, "ttl_paused": true, "expires_at": "", "max_remaining_seconds": 0}'
-           else jq -n --arg e "$(rfc "$e")" --argjson s "$((e - $(date +%s)))" --arg t "${FAKE_CLOUD_TTL:-}" '{id: "sbx_01", stopped: false, ttl_paused: false, no_deadline: false, expires_at: $e, expires_in_seconds: $s, max_remaining_seconds: 86371} | if $t == "time" then del(.expires_in_seconds) else . end'; fi;;
+           else jq -n --arg e "$(rfc "$((e + ${FAKE_CLOUD_CLOCK:-0}))")" --argjson s "$((e - $(date +%s)))" --arg t "${FAKE_CLOUD_TTL:-}" '{id: "sbx_01", stopped: false, ttl_paused: false, no_deadline: false, expires_at: $e, expires_in_seconds: $s, max_remaining_seconds: 86371} | if $t == "time" then del(.expires_in_seconds) else . end'; fi;;
       esac;;
     stop)
       nosub

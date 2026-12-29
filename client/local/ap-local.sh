@@ -210,13 +210,13 @@ l_collect() {   # with the job's lock held
               fi
             fi;;
   esac
-  if grep -qx 'COSTCAP=1' <<<"$sum"; then s=stopped; reason="reached the cap for Docker's hosted models (\$$(l_conf CLOUD_MODEL_RUN 1) a run, or what was left of the month); continue with ap followup"; fi
+  if [[ "$s" != done ]] && grep -qx 'COSTCAP=1' <<<"$sum"; then s=stopped; reason="reached the cap for Docker's hosted models (\$$(l_conf CLOUD_MODEL_RUN 1) a run, or what was left of the month); continue with ap followup"; fi
   if grep -qx 'REPO=gone' <<<"$sum"; then s=failed; reason="the repository in the sandbox is missing or was replaced; its commits could not be brought over"
   else l_pull "$id" || { echo "ap: could not get the branch of $id out of its sandbox yet" >&2; return 1; }; fi
   [[ -n "$L_CLOUD" ]] || l_sbx stop "ap-$id" >/dev/null 2>&1 </dev/null || true
   l_set "$id" STATE "$s" REASON "$reason" "${kv[@]}"
   if [[ -n "$(l_get "$id" PROVIDER)" ]]; then   # (no report of the use: the whole cap stays counted)
-    v=$(sed -n 's/^SPENT=//p' <<<"$sum" | head -1); [[ "$reason" != "$L_NOT_STARTED" ]] || v=0
+    v=$(sed -n 's/^SPENT=//p' <<<"$sum" | head -1)
     [[ ! "$v" =~ ^[0-9]{1,12}$ ]] || m_spent "$id" "$n" "$v" || true
   fi
   # In the cloud the result is on record first: killed here, ap needs no paid start to read it. An
@@ -521,7 +521,7 @@ ap: (the agy kit is for linux/amd64 only)";; esac
   { l_line "$id"
     if [[ -z "$where" ]]; then echo "local: runs on this computer and stops with it; get the result with: ap wait $id --timeout 540"
     else
-      echo "cloud: costs money while its sandbox runs. ap wait $id --timeout 540 gets the result and stops it; else it runs until its deadline ($(l_hm "$secs"))."
+      echo "cloud: $([[ "$type" == included ]] && echo "the included sandbox, no compute cost; ap delete frees it for the next job" || echo "costs money while its sandbox runs"). ap wait $id --timeout 540 gets the result and stops it; else it runs until its deadline ($(l_hm "$secs"))."
       out=$(c_sums) && echo "cloud: this month $(c_usd "${out% *}") spent, $(c_usd "${out#* }") reserved, budget $(c_usd "$(c_budget)") (ap cloud)"
     fi; } >&2
 }
@@ -808,7 +808,7 @@ l_cmd() {
            CLOUD_LIMIT\ *) [[ -z "${2:-}" ]] || c_check_limit "$2";;
            CLOUD_MAX_JOBS\ [1-9]) ;;
            CLOUD_MODEL_BUDGET\ *) [[ -z "${2:-}" ]] || c_micro "$2" >/dev/null || die "local set CLOUD_MODEL_BUDGET DOLLARS (such as 5 or 2.50; '' turns Docker's hosted models off)";;
-           CLOUD_MODEL_RUN\ *) [[ -z "${2:-}" ]] || c_micro "$2" >/dev/null || die "local set CLOUD_MODEL_RUN DOLLARS (what one run may use; '' for 1)";;
+           CLOUD_MODEL_RUN\ *) [[ -z "${2:-}" ]] || { v=$(c_micro "$2") && (( v >= M_MIN )); } || die "local set CLOUD_MODEL_RUN DOLLARS (what one run may use, at least 0.05; '' for 1)";;
            CLOUD_MODELS\ *) local e; for e in ${2:-}; do m_model_ok "$e" || die "local set CLOUD_MODELS 'NAME=ID=INPUT/CACHED/OUTPUT ...', dollars per million tokens ('' for the built-in ones)"; done;;
            CLOUD_PRICES\ *) local p; for p in ${2:-}; do
                [[ "$p" == *=* ]] && c_type_ok "${p%%=*}" && c_micro "${p#*=}" >/dev/null || die "local set CLOUD_PRICES 'TYPE=DOLLARS_PER_HOUR ...' ('' for the built-in ones)"; done;;

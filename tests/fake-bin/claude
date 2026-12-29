@@ -18,6 +18,10 @@ echo "env base=${ANTHROPIC_BASE_URL:-none} auth=${ANTHROPIC_AUTH_TOKEN:-none} oa
 prompt=$(cat)
 echo "$prompt" >> "$SB_HOME/prompts.log"
 sid=${resume:-sess-$RANDOM$RANDOM}
+# REFUSED402: the gateway refuses the first request. LATE: the last message comes just before the end.
+if [[ $prompt == *REFUSED402* ]]; then
+  echo "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$sid\"}"
+  echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"num_turns\":1,\"total_cost_usd\":0,\"usage\":{\"input_tokens\":0,\"output_tokens\":0},\"modelUsage\":{},\"session_id\":\"$sid\"}"; exit 1; fi
 echo "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$sid\",\"model\":\"${model:-claude-default-model}\"}"
 # Two stream events of the same message (Claude Code repeats usage per content block) + one more.
 echo '{"type":"assistant","message":{"id":"msg_1","usage":{"input_tokens":10,"output_tokens":5,"cache_creation_input_tokens":1000,"cache_read_input_tokens":0},"content":[{"type":"text","text":"working on it"}]}}'

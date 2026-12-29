@@ -5361,6 +5361,8 @@ check "  with budget: one start, collected, stopped again" bash -c '[[ "$1" == *
 check "  its commit is here" git cat-file -e "sandbox/agent/$idt:t.txt"
 
 # --- an sbx that gives the deadline only as a time of day ---
+fresh; out=$(FAKE_CLOUD_CLOCK=-3456000 cerr ap start --cloud --desc d --run true)
+check "a clock 40 days off is noticed, whatever the seconds say" grep -q "far apart" <<<"$out"
 fresh; idt=$(FAKE_CLOUD_TTL=time crun true) || idt=none
 check "a deadline as a time of day is understood too" is "$(cget "$idt" STATE)" "done"
 
@@ -5395,7 +5397,18 @@ ap local set CLOUD_MODEL_BUDGET 5 >/dev/null; ap delete "$idh" --remote-branch >
 ap local set CLOUD_MODELS "glm-5.3-flash=zai-org/glm-5.3-flash=900/900/900" >/dev/null
 idh=$(mrun "SLEEP=60 dear"); t0=$SECONDS; out=$(cwait "$idh")
 check "at its cap the run ends" bash -c '[[ "$1" == *": stopped"* && "$1" == *"reached the cap"* ]] && (( $2 < 40 ))' _ "$out" "$((SECONDS - t0))"
-check "  the whole cap counts, the sandbox is stopped" is "$(tail -1 "$ML" | cut -d' ' -f2,4,5) $(cstate "$idh") $(nopen)" "1 1000000 r stopped 0"
+# live: msg_1 10+1000 in, 20 out, msg_2 3+200 in, 5000 cached, 30 out: 6263 tokens at $900 a million
+check "  what it used above the cap counts too, the sandbox is stopped" is "$(tail -1 "$ML" | cut -d' ' -f2,4,5) $(cstate "$idh") $(nopen)" "1 5636700 s stopped 0"
+rm -f "$ML"; ap local set CLOUD_MODELS "glm-5.3-flash=zai-org/glm-5.3-flash=1/1/1" >/dev/null
+FAKE_CLAUDE_MU='"zai-org/glm-5.3-flash":{"inputTokens":106263}' ap followup "$idh" --message-file - <<<"more" >/dev/null 2>&1 || true; cwait "$idh" >/dev/null
+check "  a followup doesn't count the stopped run again, and uses today's prices" is "$(tail -1 "$ML" | cut -d' ' -f2,4,5)" "2 100000 s"
+ap followup "$idh" --message-file - <<<"REFUSED402" >/dev/null 2>&1 || true; cwait "$idh" >/dev/null
+check "  a run refused at its first request costs nothing" is "$(tail -1 "$ML" | cut -d' ' -f2,4,5)" "3 0 s"
+FAKE_CLAUDE_MU='"zai-org/glm-5.3-flash":{"inputTokens":116263}' ap followup "$idh" --message-file - <<<"more" >/dev/null 2>&1 || true; cwait "$idh" >/dev/null
+check "  and the next one counts only its own" is "$(tail -1 "$ML" | cut -d' ' -f2,4,5)" "4 10000 s"
+echo SLEEP=30 | ap followup "$idh" --message-file - >/dev/null 2>&1 || true; ran "$idh" 5 running || true; rm -rf "$(chome "$idh")/job/runs/5/state"; cwait "$idh" >/dev/null
+check "  a run whose state the agent removed keeps its cap" is "$(tail -1 "$ML" | cut -d' ' -f2,4,5)" "5 1000000 r"
+nope "a cap too small for a run is refused" ap local set CLOUD_MODEL_RUN 0.02
 nope "a price ap can't read is refused" ap local set CLOUD_MODELS "x=y=1/2"
 echo garbage >> "$ML"; check "a damaged ledger: no hosted model" grep -q "damaged" <<<"$(echo x | ap start --cloud --provider docker --desc d 2>&1 || true)"
 rm -f "$ML"; ap local set CLOUD_MODELS '' >/dev/null; ap local set CLOUD_MODEL_BUDGET '' >/dev/null; ap delete "$idh" --remote-branch >/dev/null

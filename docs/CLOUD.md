@@ -110,7 +110,8 @@ the three prices; several with a space between).
   run. `ap` adds up the tokens while the agent works and ends the run at the cap; commits are kept. The last requests can
   go a little over it.
 - After the run the tokens it reported are counted, at the prices above. A run that was stopped, timed out or hit its cap
-  reports none: then the whole cap counts.
+  reports none: then the whole cap counts, or what `ap` had added up if that is more. A run that was refused before it used
+  anything counts as nothing.
 - Docker says that its models stop when the credit is used up. That doesn't hold if you turned on automatic top-ups in
   Docker's console, and no command shows the balance.
 

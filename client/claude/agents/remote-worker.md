@@ -43,7 +43,7 @@ same; the branch is `sandbox/agent/<id>` and is not on GitHub. Never switch betw
 
 (**Cloud sandbox**: costs money and sends the code to Docker's servers, while the server is there anyway. Only if the caller
 asked for it, or if the server is not free (`ap start` printed `queued`) and the caller said the work can't wait: then
-`ap delete ID --remote-branch` the queued job and `ap start --cloud --desc "…" --brief-file FILE [--type micro|small|medium|…]
+start it in the cloud, and once that has printed an id, `ap delete ID --remote-branch` the queued job. `ap start --cloud --desc "…" --brief-file FILE [--type micro|small|medium|…]
 [--timeout SECS]`, Claude, `--harness codex`, or a model Docker hosts (`--provider docker --model glm-5.3-flash`, cheap, for
 simple tasks). Never set or raise a `CLOUD_…` budget: if it is off or used up, leave the job in the server's queue and report
 what `ap` says. Always `ap wait` for it: that stops the sandbox. Report that it ran in the cloud, why, and `ap cloud`'s month line.)

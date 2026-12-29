@@ -35,8 +35,9 @@ same however much runs on it, while every minute of a cloud sandbox costs money.
 
 - the user tells you to, or
 - the server is not free: `ap start` printed `queued` (or `ap capacity` shows no room for the profile you need) **and**
-  waiting would hold up the work. Then `ap delete ID --remote-branch` the queued job and start the same brief with
-  `--cloud`. If it can wait, leave it in the queue.
+  waiting would hold up the work. Leave the job in the queue and start the same brief with `--cloud`. Only when that has
+  printed an id (`l-…`), `ap delete ID --remote-branch` the queued job (so it isn't lost if the cloud is off or over the
+  budget; if it has started meanwhile, keep that one and delete the cloud job). If it can wait, leave it in the queue.
 
 Not a reason: a job that is only slow, a full local sandbox, a server you can't reach for a moment (try again first), or
 that a cloud model looks cheap. Tell the user briefly when you use the cloud, and why. The code then goes to Docker's
