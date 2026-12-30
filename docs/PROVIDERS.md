@@ -77,6 +77,16 @@ requests to the endpoint's exact host.
    on one host share one rule; a rule agent-pool did not create is never removed.
 6. **Discover models** while the key is in memory, then write the registry and the audit line.
 
+**An endpoint on `api.anthropic.com` (Claude API key) differs in steps 4 and 5.** The Claude login of all other
+jobs goes to the same host, and with a custom secret for it sbx's `claude` kit drops *every* login on that host,
+in all sandboxes: subscription jobs end with "Not logged in" *(observed, sbx 0.57,
+[docker/sbx-releases#601](https://github.com/docker/sbx-releases/issues/601))*. So its key is kept in
+`$STATE_DIR/provider-keys/NAME` (0600, like `claude.env`), and at the start of each run the job's own sandbox gets
+it with `sbx secret set anthropic --sandbox SB`; it is taken back when the run ends or is stopped (after a crash: by the
+tick), before a script step, and on `rm-key`; sbx also deletes it with the sandbox. Other sandboxes keep their login *(observed)*, and the VM still sees only the placeholder. A new key
+counts from a job's next run. No network rule is added (the kit allows the host). A *global* `anthropic` service
+secret is still a collision. Never store such a key with `sbx secret set-custom` by hand.
+
 Placeholders: `agentpool-provider-NAME` for endpoints migrated from the config, otherwise
 `agentpool-provider-NAME-` plus 16 random hex characters, generated once. A placeholder never changes
 except on a host change.

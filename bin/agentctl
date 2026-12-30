@@ -364,6 +364,53 @@ provider_host() {
 # by `provider migrate` keep the legacy agentpool-provider-NAME for good; new registry endpoints
 # have a random one.
 provider_placeholder() { if reg_has "$1" && [[ -n "${REG[$1.placeholder]:-}" ]]; then printf '%s\n' "${REG[$1.placeholder]}"; else echo "agentpool-provider-$1"; fi; }
+# api.anthropic.com is where the Claude login of every other job goes, too. A custom secret for that host
+# makes sbx's claude kit drop EVERY login on it, in all sandboxes (sbx 0.57, docker/sbx-releases#601). So the key
+# of such an endpoint stays in a private file here, and each of its jobs gets it for its own sandbox only, as
+# sbx's `anthropic` service secret of that sandbox. The VM still sees only the placeholder.
+provider_key_own() { local h; h=$(provider_host "$1"); h=${h,,}; h=${h##*@}; h=${h%%:*}; [[ "${h%.}" == api.anthropic.com ]]; }   # (a root-config URL is not normalised)
+provider_key_file() { echo "$STATE_DIR/provider-keys/$1"; }
+provider_key_missing() { provider_key_own "$1" && [[ ! -s "$(provider_key_file "$1")" ]]; }
+# NAME, the key on stdin.
+provider_key_put() {
+  local f t; f=$(provider_key_file "$1"); t="$f.tmp.$$"
+  ( umask 077; mkdir -p "${f%/*}" && cat > "$t" && [[ -s "$t" ]] && mv -f "$t" "$f" ) || { rm -f "$t"; return 1; }
+}
+provider_key_forget() { rm -f "$(provider_key_file "$1")"; }
+# NAME SANDBOX: at the start of every run, so a followup sends the key stored now. The job's .own_key says that its
+# sandbox may hold a key: set before the give, cleared once sbx no longer has it.
+provider_key_give() { sbx_qt 60 secret set anthropic --sandbox "$2" --force <"$(provider_key_file "$1")" >/dev/null 2>&1; }
+# Under the lock: JOB [any]: take the key back, unless a run is using it (any: this very run asks, before it starts).
+_provider_key_take() {
+  local id=$1 sb js
+  [[ -f "$JOBS/$id/meta.json" && "$(mget "$id" .own_key)" == true ]] || return 0
+  [[ "${2:-}" == any ]] || case "$(mget "$id" .status)" in starting|running) return 0;; esac
+  sb=$(mget "$id" .sandbox)
+  if ! sbx_qt 15 secret rm anthropic --sandbox "$sb" --force >/dev/null 2>&1 </dev/null 9>&-; then
+    # Not there any more (the sandbox is gone) is fine, too.
+    js=$(sbx_qt 15 secret ls --json 2>/dev/null 9>&-) && jq -e --arg s "$sb" 'any((.secrets // [])[]?; .name == "anthropic" and .scope == $s) | not' <<<"$js" >/dev/null 2>&1 \
+      || { log "could not take the API key back from $sb (tried again by the tick)"; return 0; }
+  fi
+  _mset "$id" 'del(.own_key)'
+}
+# ID MESSAGE: this run fails before it starts. It has no log of its own: without its own offset, finalize would
+# bill the previous run's usage again.
+run_refused() {
+  local lf="$JOBS/$1/log.jsonl" o
+  log "$2"; touch "$lf"; o=$(stat -c %s "$lf")
+  mset "$1" --arg e "$2" --argjson o "$o" '.error=$e | .log_offset=$o | .run_log[-1].log_main_end=$o'
+}
+# Every sandbox that still holds a key and is not running: after a crash (the tick), and when a key is removed.
+provider_keys_sweep() {
+  local id
+  for id in $(all_meta | jq -r '.[] | select(.own_key == true and (.status | IN("starting", "running") | not)) | .id'); do locked _provider_key_take "$id"; done
+}
+# PLACEHOLDER: an older agentctl stored such a key as a custom secret, which logs every Claude job out: remove it.
+provider_key_uncustom() {
+  local js; js=$(sbx_qt 15 secret ls --json 2>/dev/null) || return 1
+  jq -e --arg p "$1" 'any((.custom_secrets // [])[]?; .placeholder == $p)' <<<"$js" >/dev/null 2>&1 || return 0
+  sbx_qt 15 secret rm --placeholder "$1" -f >/dev/null 2>&1
+}
 # Live catalogs, prices and caps (docs/PROVIDERS.md): PROVIDER_<n>_MODELS_URL, _MODELS_SHAPE, _PRICES=auto, _MAX_JOBS.
 provider_cache() { echo "$STATE_DIR/provider-$1-models.json"; }   # the cached live catalog
 # How NAME's live catalog is fetched: public (no key; the tick refreshes it), key (only while a key
@@ -2328,6 +2375,22 @@ run_claude() {
   local model effort pv; model=$(mget "$id" .model); model=${model:-$WORKER_MODEL}
   pv=$(mget "$id" .provider)
   if [[ -n "$pv" ]]; then
+    local ke=""
+    reg_load   # the runner may have waited for hours
+    if [[ -n "$REG_ERR" ]]; then ke="provider $pv: $REG_ERR"
+    elif [[ -z "$(pvar "$pv" URL)" ]]; then ke="provider $pv no longer exists on this server"
+    elif ! valid_provider "$pv"; then ke="provider $pv is disabled or its host is not approved"
+    elif provider_key_own "$pv"; then
+      if provider_key_missing "$pv"; then ke="no key is stored for $pv (agentctl provider set-key $pv)"
+      else
+        { mset "$id" '.own_key=true' && provider_key_give "$pv" "$sb"; } || ke="could not give the sandbox the key of $pv (sbx secret set failed)"
+      fi
+    fi
+    if [[ -n "$ke" ]]; then
+      run_refused "$id" "$ke"
+      ! $cache_on || cache_stats "$id" "$sb"
+      return 1
+    fi
     # Another provider's Anthropic-compatible endpoint. The key is a placeholder here; the sbx
     # proxy swaps in the real one on requests to the provider's host. Every model alias Claude
     # Code uses (background work, subagents) points at the provider's models.
@@ -2592,7 +2655,8 @@ finalize() {
   mset "$id" --arg st "$status" --argjson rc "$rc" --argjson t "$(now)" --argjson p "$pushed" --arg pr "$pr" \
        --argjson u "$use" --arg ds "$ds" --argjson run "$n" --arg kind "$kind" --arg uerr "$u1_err" \
        '.status=$st | .exit_code=$rc | .pending_script=null
-        | (if $kind == "script" and $rc != 0 then .error = (if $rc == 124 then "script step hit its time limit" else "script step exited \($rc)" end)
+        | (if $kind == "script" and $rc != 0 and (.error // "") != "" then .   # the script was not run: the reason is there
+           elif $kind == "script" and $rc != 0 then .error = (if $rc == 124 then "script step hit its time limit" else "script step exited \($rc)" end)
            elif $kind == "script" then .error = null
            elif $st == "unfinished" then .error = $uerr
            elif $st == "failed" and $uerr != "" and (.error == null or .error == "") then .error = $uerr
@@ -2623,6 +2687,7 @@ finalize() {
     || mset "$id" --argjson t "$(now)" '.status="failed" | .finished_at=$t | .pending=null' || true
   log "job $status (exit $rc, pushed=$pushed); stopping sandbox"
   sbx_q stop "$sb" >/dev/null 2>&1 || true
+  locked _provider_key_take "$id" || true
 }
 
 # Start the runner for a job. With a systemd user manager (the server), each runner becomes its
@@ -3042,6 +3107,7 @@ cmd_start() {
     fi
   elif [[ -n "$provider" ]]; then
     valid_provider "$provider" || die "start: unknown provider '$provider' (have: $(providers | xargs | sed 's/^$/none configured/'))"
+    ! provider_key_missing "$provider" || die "start: no key is stored for provider $provider (on the server: agentctl provider set-key $provider)"
     if [[ -n "$model" ]]; then check_provider_model "$provider" "$model"
     else
       model=$(policy_default "provider:$provider") || exit 2
@@ -3316,7 +3382,11 @@ run_one() {
     fi
   fi
   rc=0
-  if [[ -n "$script" ]]; then run_script "$id" "$script" || rc=$?; collect_artifacts "$id"; finalize "$id" "$rc" script
+  locked _provider_key_take "$id" any || true   # left by a run that was killed; an agent run gets the current key anew
+  if [[ -n "$script" && "$(mget "$id" .own_key)" == true ]]; then
+    run_refused "$id" "the API key of an earlier run could not be taken out of the sandbox; script not run"
+    finalize "$id" 1 script
+  elif [[ -n "$script" ]]; then run_script "$id" "$script" || rc=$?; collect_artifacts "$id"; finalize "$id" "$rc" script
   else run_agent "$id" "$msg" || rc=$?; collect_artifacts "$id"; finalize "$id" "$rc"; fi
 }
 
@@ -3486,6 +3556,7 @@ cmd_stop() {
   # The trap normally does this; covers queued jobs and runners that are gone.
   locked _stop_tx "$id"
   sbx_q stop "$(mget "$id" .sandbox)" >/dev/null 2>&1 || true
+  locked _provider_key_take "$id" || true
   echo "stopped $id"
 }
 _stop_tx() {
@@ -4044,6 +4115,7 @@ chain_lint() {
     elif [[ -n "$t" ]]; then
       tg="provider:$t"
       valid_provider "$t" || { echo "error: step $name: unknown provider '$t' (have: $(providers | xargs))"; rc=1; tg=""; }
+      ! provider_key_missing "$t" || { echo "error: step $name: no key is stored for provider $t (on the server: agentctl provider set-key $t)"; rc=1; }
     fi
     a=$(jq -r '.model // empty' <<<"$v")
     if [[ -n "$a" && -n "$tg" ]] && valid_harness "$h"; then
@@ -4682,6 +4754,7 @@ chain_set() {
     [[ -z "$harness" ]] || check_harness "$harness"
     [[ "$harness" != "$(job_harness "$id")" ]] || harness=""   # same harness: nothing changes (keeps model/provider)
     [[ -z "$provider" ]] || valid_provider "$provider" || [[ "$provider" == claude ]] || die "flow set: unknown provider '$provider'"
+    [[ -z "$provider" || "$provider" == claude ]] || ! provider_key_missing "$provider" || die "flow set: no key is stored for provider $provider (on the server: agentctl provider set-key $provider)"
     local h; h=${harness:-$(job_harness "$id")}
     local pv; pv=${provider:-$(mget "$id" .provider)}; [[ "$pv" == claude ]] && pv=""
     local tg=claude msrc=explicit; POLICY_WARN=""
@@ -5768,7 +5841,9 @@ provider_collision() {
     [[ -n "$n" ]] || continue
     read -r -a hs <<<"$(service_hosts "$n") $p"
     for p in "${hs[@]}"; do host_covers "${p%%:*}" "$h" && { echo "the built-in sbx '$n' service secret ($p)"; return 0; }; done
+  # (An `anthropic` secret of one sandbox is a running job's own key, provider_key_give: no collision.)
   done < <(jq -r '(.secrets // [])[]? | objects | select((.type // "service") == "service" and (.name | type) == "string")
+                  | select(.name != "anthropic" or (.scope // "global") == "global")
                   | [.name, ([(.targets // [])[]?, .host? | strings] | join(" "))] | @tsv' <<<"$js" 2>/dev/null)
   return 1
 }
@@ -5814,7 +5889,7 @@ net_release() {
     [[ "$n" != "$name" && "${REG[$n.host]:-}" == "$h" && "${REG[$n.net_allowed]:-}" == true ]] && return 0
   done
   for n in $(legacy_providers); do reg_has "$n" || [[ "$(provider_host "$n")" != "$h" ]] || return 0; done
-  sbx_qt 15 policy rm network --id "$rule" >/dev/null 2>&1
+  sbx_qt 15 policy rm network --id "$rule" --force >/dev/null 2>&1   # (without --force, sbx 0.57 refuses under --no-input)
 }
 new_placeholder() { echo "agentpool-provider-$1-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"; }
 # OP NAME HOST OUTCOME [LAST4]: one line in providers.log. Never key material.
@@ -6071,7 +6146,7 @@ pa_edit() {
     # The old rule goes now (jobs still running against the old host fail anyway); the old secret
     # stays until the tick sees no job on $n (a placeholder in use never stops resolving).
     net_release "$n" "$oh" "$orule" "$oal" || PA_MSG+="; WARNING: could not remove the network rule for $oh"
-    rm -f "$(provider_cache "$n")"
+    rm -f "$(provider_cache "$n")"; provider_key_forget "$n"; provider_keys_sweep
     plog edit "$n" "$h" host_change
     PA_MSG+=": host changed from $oh to $h ($st), the key is unbound (a new key must be set: agentctl provider set-key $n)"
   else
@@ -6120,7 +6195,16 @@ pa_set_key() {
     if .providers[$n] == null or .providers[$n].host != $h or .providers[$n].key.placeholder != $ph then error("stale: \($n) changed meanwhile; nothing stored, run set-key again") else . end
     | .retired = [(.retired // [])[] | select(.placeholder != $ph)]' --arg n "$n" --arg h "$h" --arg ph "$ph" \
     || { PH_KEY=""; pa_commit_fail; plog set_key "$n" "$h" "$PA_CODE" "$l4"; return 1; }
-  if ! printf '%s' "$PA_KEY" | sbx_q secret set-custom --host "$h" --placeholder "$ph" --value-stdin >/dev/null 2>&1; then
+  if provider_key_own "$n"; then
+    if ! provider_key_uncustom "$ph"; then
+      [[ "$wasret" != true ]] || pa_reretire "$n" "$ph" "$h" rm_key
+      PH_KEY=""; pa_fail sbx_failed "an older custom secret for $h is still in sbx and could not be removed (it logs out every Claude job): nothing stored, try again"
+      plog set_key "$n" "$h" sbx_failed "$l4"; return 1
+    fi
+    if ! printf '%s' "$PA_KEY" | provider_key_put "$n"; then
+      PH_KEY=""; pa_fail bad_request "could not write the key file: nothing stored"; plog set_key "$n" "$h" "$PA_CODE" "$l4"; return 1
+    fi
+  elif ! printf '%s' "$PA_KEY" | sbx_q secret set-custom --host "$h" --placeholder "$ph" --value-stdin >/dev/null 2>&1; then
     PH_KEY=""
     # The old secret (rm-key) may still be in sbx: back on the list, or the tick never deletes it.
     [[ "$wasret" != true ]] || pa_reretire "$n" "$ph" "$h" rm_key
@@ -6129,7 +6213,8 @@ pa_set_key() {
   # 5. The network, only after a test that did not fail (unreachable: stored, not allowed yet).
   allowed=$(reg_get "$n" net_allowed); rule=$(reg_get "$n" rule_id)
   if [[ "$allowed" != true && ( "$res" == ok || "$res" == untested ) ]]; then
-    if net_allow "$h"; then allowed=true; rule=$NA_RULE
+    if provider_key_own "$n"; then allowed=true; rule=""   # sbx's claude kit allows its own host
+    elif net_allow "$h"; then allowed=true; rule=$NA_RULE
     else PA_MSG_NET="; WARNING: could not allow $h in the sandbox network policy"; fi
   fi
   # 6. The catalog, while the key is in memory (key mode) or public.
@@ -6148,11 +6233,12 @@ pa_set_key() {
     --arg al "$allowed" --arg rule "$rule" || {
       pa_commit_fail
       # Changed meanwhile (edit, rm): the key just stored is tracked by nobody; retired, the tick deletes it.
-      [[ "$PA_CODE" != stale ]] || pa_reretire "$n" "$ph" "$h" stale
+      [[ "$PA_CODE" != stale ]] || { pa_reretire "$n" "$ph" "$h" stale; provider_key_forget "$n"; }
       plog set_key "$n" "$h" "$PA_CODE" "$l4"; return 1; }
   plog set_key "$n" "$h" "$res" "$l4"
   PA_CODE=$res
   PA_MSG="key for $n stored in the sbx proxy (…$l4; sandboxes only see the placeholder); test: $res${note:+ ($note)}"
+  ! provider_key_own "$n" || PA_MSG="key for $n stored on this server (…$l4; the proxy uses it for the sandboxes of $n jobs only, they see the placeholder); test: $res${note:+ ($note)}"
   if [[ "$allowed" == true ]]; then PA_MSG+="; $h allowed"; else PA_MSG+="; $h not allowed yet (agentctl provider test $n once it answers)"; fi
   PA_MSG+="${PA_MSG_NET:-}$cat"
   [[ -z "${PA_MSG_NET:-}" ]] || { PA_CODE=sbx_failed; PA_MSG_NET=""; return 1; }
@@ -6172,7 +6258,9 @@ pa_test() {
   [[ "$res" != refused ]] || { PH_KEY=""; pa_fail "${note:-bad_url}" "the endpoint's host $h is refused ($note)"; plog test "$n" "$h" "$PA_CODE" "$l4"; return 1; }
   allowed=$(reg_get "$n" net_allowed); rule=$(reg_get "$n" rule_id)
   if [[ "$res" == ok || "$res" == untested ]]; then
-    if [[ "$allowed" != true && "$(reg_get "$n" key_set)" == true ]] && net_allow "$h"; then allowed=true; rule=$NA_RULE; fi
+    if [[ "$allowed" != true && "$(reg_get "$n" key_set)" == true ]]; then
+      if provider_key_own "$n"; then allowed=true; rule=""; elif net_allow "$h"; then allowed=true; rule=$NA_RULE; fi
+    fi
     mode=$(reg_get "$n" disc_mode)
     if [[ "$mode" != none ]]; then provider_models_refresh "$n" && cat="; catalog: $PR_MSG" || cat="; catalog: $PR_MSG"; fi
   fi
@@ -6196,9 +6284,12 @@ pa_rm_key() {
     | retire($n; $ph; $h; "rm_key")
     | .providers[$n].key |= (. + {set: false, last4: null, updated_at: $_ts, test: "untested", tested_at: null, note: null, drift: null})
     | .providers[$n].net = {allowed: false, rule_id: null}' --arg n "$n" --arg ph "$ph" --arg h "$h" || { pa_commit_fail; return 1; }
+  provider_key_forget "$n"; provider_keys_sweep
   net_release "$n" "$h" "$rule" "$al" || PA_MSG_NET="; WARNING: could not remove the network rule for $h"
   plog rm_key "$n" "$h" ok
-  PA_CODE=ok; PA_MSG="key of $n removed: $h no longer allowed; the sbx secret is deleted by the tick once no job on $n is running${PA_MSG_NET:-}"; PA_MSG_NET=""
+  PA_CODE=ok; PA_MSG="key of $n removed: $h no longer allowed; the sbx secret is deleted by the tick once no job on $n is running${PA_MSG_NET:-}"
+  ! provider_key_own "$n" || PA_MSG="key of $n removed; a run that has begun keeps it until it ends${PA_MSG_NET:-}"
+  PA_MSG_NET=""
 }
 pa_rm() {
   local n=$R_NAME h ph rule al busy keep=false
@@ -6213,12 +6304,17 @@ pa_rm() {
     | (if $keep then . else retire($n; $ph; $h; "rm") end) | del(.providers[$n])' --arg n "$n" --arg ph "$ph" --arg h "$h" --argjson keep "$keep" \
     || { pa_commit_fail; return 1; }
   net_release "$n" "$h" "$rule" "$al" || PA_MSG_NET="; WARNING: could not remove the network rule for $h"
-  rm -f "$(provider_cache "$n")"
+  rm -f "$(provider_cache "$n")"; provider_key_forget "$n"; provider_keys_sweep
   plog rm "$n" "$h" ok
   if $keep; then
     PA_CODE=ok; PA_MSG="endpoint $n removed from the registry (its policy entries stay)${PA_MSG_NET:-}; NOTE: the root config still defines PROVIDER_${n}_URL, so $n is used from there again, and its stored key (agentpool-provider-$n) stays for that definition"
   else
     PA_CODE=ok; PA_MSG="endpoint $n removed (its policy entries stay; the sbx secret is deleted by the tick once no job on $n is running)${PA_MSG_NET:-}"
+    ! legacy_defined "$n" || PA_MSG+="; NOTE: the root config still defines PROVIDER_${n}_URL, so $n is used from there again"
+  fi
+  if [[ "$h" == api.anthropic.com ]]; then
+    PA_MSG="endpoint $n removed with its key (its policy entries stay)${PA_MSG_NET:-}"
+    provider_key_uncustom "$ph" || PA_MSG+="; WARNING: an older custom secret for $h may still be in sbx and logs out every Claude job: sbx secret rm --placeholder $ph -f"
     ! legacy_defined "$n" || PA_MSG+="; NOTE: the root config still defines PROVIDER_${n}_URL, so $n is used from there again"
   fi
   PA_MSG_NET=""
@@ -6275,7 +6371,8 @@ _retired_delete() {
   _reg_commit tick '.retired = [(.retired // [])[] | select(.placeholder != $p)]' --arg p "$ph" >/dev/null
 }
 # Reconcile key.set with `sbx secret ls --json` (presence by placeholder only), at most every 10
-# minutes: a stored key that sbx no longer has is flagged "key missing in sbx".
+# minutes: a stored key that sbx no longer has is flagged "key missing in sbx" (the endpoints of
+# provider_key_own: "key file missing").
 providers_tick_reconcile() {
   [[ -f "$PROVIDERS_FILE" ]] || return 0
   local stamp="$STATE_DIR/.providers-reconcile" js phs
@@ -6284,10 +6381,16 @@ providers_tick_reconcile() {
   js=$(sbx_qt 15 secret ls --json 2>/dev/null) || return 0
   phs=$(jq -c '[(.custom_secrets // [])[]? | objects | .placeholder | strings]' <<<"$js" 2>/dev/null) || return 0
   [[ -n "$phs" ]] || return 0
-  local f='def want($p): if .key.set == true and (.key.placeholder as $x | $p | any(.[]; . == $x) | not) then "key missing in sbx" else null end;'
+  # An own key counts as present under its placeholder when its file is there, and only then.
+  local n here; for n in "${REG_NAMES[@]}"; do
+    provider_key_own "$n" || continue
+    here=true; ! provider_key_missing "$n" || here=false
+    phs=$(jq -c --arg p "$(provider_placeholder "$n")" --argjson h "$here" '(. - [$p]) + (if $h then [$p] else [] end)' <<<"$phs")
+  done
+  local f='def want($p): if .key.set == true and .host == "api.anthropic.com" and (.key.placeholder as $x | $p | any(.[]; . == $x) | not) then "key file missing" elif .key.set == true and (.key.placeholder as $x | $p | any(.[]; . == $x) | not) then "key missing in sbx" else null end;'
   jq -e --argjson p "$phs" "$f"' any(.providers[]; (.key.drift // null) != want($p))' "$PROVIDERS_FILE" >/dev/null 2>&1 || return 0
   if reg_commit tick "$f"' .providers |= map_values(.key.drift = want($p))' --argjson p "$phs"; then
-    log "provider registry: key status reconciled with sbx ($(jq -r '[.providers | to_entries[] | select(.value.key.drift) | .key] | if length == 0 then "all keys present" else "missing in sbx: " + join(", ") end' "$PROVIDERS_FILE"))"
+    log "provider registry: key status reconciled with sbx ($(jq -r '[.providers | to_entries[] | select(.value.key.drift) | .key] | if length == 0 then "all keys present" else "missing: " + join(", ") end' "$PROVIDERS_FILE"))"
   fi
 }
 
@@ -6398,6 +6501,9 @@ provider_migrate() {
     [[ -z "$du$ds" ]] || { dm=public; ds=${ds:-auto}; }
     ks=$(jq -r --arg p "agentpool-provider-$n" 'any((.custom_secrets // [])[]?; .placeholder == $p)' <<<"$js" 2>/dev/null) || ks=false
     [[ "$ks" == true ]] || ks=false
+    if [[ "$ks" == true && "$h" == api.anthropic.com ]]; then   # provider_key_own: never a custom secret
+      ks=false; echo "warning: the custom secret for $h in sbx logs out every Claude job; set the key again to replace it: agentctl provider set-key $n" >&2
+    fi
     rule=$(jq -r --arg h "$h" '[(.rules // [])[]? | objects | select((.scope // "") == "global" and (.resources // []) == [$h] and ((.decision // "allow") == "allow"))] | first | .id // empty | strings' <<<"$pol" 2>/dev/null) || rule=""
     al=false; [[ -n "$rule" ]] && al=true
     [[ "$al" == true ]] || ! sbx_q policy check network "$h:443" >/dev/null 2>&1 || al=true
@@ -6453,7 +6559,9 @@ provider_export() {
     esac
     [[ -z "$(reg_get "$n" max_jobs)" ]] || printf "PROVIDER_%s_MAX_JOBS='%s'\n" "$n" "$(reg_get "$n" max_jobs)"
     local mv="PROVIDER_${n}_MODELS"; [[ -z "${!mv:-}" ]] || echo "# PROVIDER_${n}_MODELS is in the root config already (unchanged)"
-    if [[ "$ph" != "agentpool-provider-$n" ]]; then
+    if provider_key_own "$n"; then
+      echo "# its key is in $(provider_key_file "$n"). An older agentctl cannot use it: a custom secret for $h would log out every Claude job"
+    elif [[ "$ph" != "agentpool-provider-$n" ]]; then
       echo "# re-key needed: the old code sends agentpool-provider-$n. As agentpool, with the key on stdin:"
       echo "#   sbx secret set-custom --host $h --placeholder agentpool-provider-$n --value-stdin"
       echo "#   then: sbx secret rm --placeholder $ph -f"
@@ -6668,6 +6776,7 @@ provider_legacy_set_key() {
   local name=$1 h key
   valid_provider "$name" || die "provider set-key: unknown provider '$name' (have: $(providers | xargs))"
   h=$(provider_host "$name")
+  ! provider_key_own "$name" || die "provider set-key: $h needs a registry endpoint (agentctl provider migrate, then set-key): a key stored the old way would log out every Claude job"
   # At a terminal, ask for the key without echoing it; otherwise read it from stdin.
   provider_read_key "API key for $name (input hidden): "; key=$PA_KEY; PA_KEY=""
   [[ -n "$key" ]] || die "provider set-key: no key given"
@@ -7051,7 +7160,7 @@ check_stalled() {
 # sbx secrets of retired provider placeholders no job uses any more, reconcile the registry's key
 # status with sbx. The provider parts are never fatal.
 cmd_tick() { [[ -z "$CALLER" ]] || die "tick is admin-only"; reap_dead; check_stalled; notify_chains
-  ( providers_refresh_tick ) || true; ( providers_tick_retired ) || true; ( providers_tick_reconcile ) || true; }
+  ( providers_refresh_tick ) || true; ( provider_keys_sweep ) || true; ( providers_tick_retired ) || true; ( providers_tick_reconcile ) || true; }
 # Once per finished chain (all steps final, the last one ended within 30 min): POST a summary to
 # NOTIFY_URL, e.g. https://ntfy.sh/<topic>. From the host, not a sandbox.
 notify_chains() {

@@ -111,7 +111,9 @@ WORKER_EFFORT=
 # config is the upper bound of the registry:
 #PROVIDER_HOSTS_ALLOWED="openrouter.ai api.deepseek.com api.moonshot.ai api.z.ai api.minimax.io dashscope-intl.aliyuncs.com"
 #                       exact host names an endpoint may use (no wildcards, no IPs). The default
-#                       is the pre-seeded vendors; api.anthropic.com is left out on purpose.
+#                       is the pre-seeded vendors; api.anthropic.com is left out on
+#                       purpose: billed per token next to the Claude login (approve-host works;
+#                       its key goes only to its own jobs' sandboxes, docs/PROVIDERS.md).
 #PROVIDER_HOSTS_DASHBOARD=approve   off | approve: a host outside the list may be approved with
 #                       `agentctl provider approve-host NAME --confirm HOST` (later also on the
 #                       dashboard); with off only this list counts (approvals stop working too).

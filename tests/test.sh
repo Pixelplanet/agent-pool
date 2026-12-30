@@ -3756,10 +3756,101 @@ provider_key_ok "\$PA_KEY" \|\|
 l4=\$\{PA_KEY: -4\}$
 ^[0-9]+: +PH_KEY=\$PA_KEY(; PA_KEY="")?$
 printf '%s' "\$PA_KEY" \| sbx_q secret set-custom --host "\$h" --placeholder "\$ph" --value-stdin
+printf '%s' "\$PA_KEY" \| provider_key_put "\$n"; then$
 key=\$PA_KEY; PA_KEY=""$
 ALLOW
 check "hygiene (static): the key variables only go to printf pipes, the key check and last4" is "$(grep -nE '\$\{?(PA_KEY|PH_KEY)\b' "$AC" | grep -vEf "$T/keyuse.allow")" ""
 check "hygiene: the job's VM saw the placeholder, not the key" bash -c "grep -q 'auth=agentpool-provider-hyg-' '$FAKE_SBX_DIR/ap-$idY/home/agent/claude-args.log'"
+# --- an endpoint on api.anthropic.com: its key only ever goes to its own jobs' sandboxes (a custom secret for that
+# host makes sbx's claude kit drop every other job's login there) ---
+SC="$FAKE_SBX_DIR/scoped"; SCL="$FAKE_SBX_DIR/scoped.log"; KF="$T/state/provider-keys/capi"; AK=sk-ant-api03-own-key-0021
+echo 'PROVIDER_MAX=20' >> "$AGENT_POOL_CONFIG"
+route "api.anthropic.com/v1/models?limit=1" 200 "$FX/anthropic-page1.json"
+"$AC" provider add capi --url https://api.anthropic.com --default claude-haiku-5-5 --small claude-haiku-5-5 --prices "claude-haiku-5-5=0.1,0.5,0.125,0.01" >/dev/null
+"$AC" provider approve-host capi --confirm api.anthropic.com >/dev/null 2>&1 || true
+err=$(echo x | ap start --profile small --provider capi 2>&1) && rc=0 || rc=$?
+check "claude api: a start without a stored key is refused" bash -c '[[ $1 != 0 ]] && grep -q "no key is stored for provider capi" <<<"$2"' _ "$rc" "$err"
+# As an older agentctl left it: the key as a custom secret, which logs every Claude job out.
+PHC=$(reg .providers.capi.key.placeholder)
+cp "$FAKE_SBX_DIR/secrets" "$T/secrets.before"; echo "api.anthropic.com $PHC" >> "$FAKE_SBX_DIR/secrets"; cp "$FAKE_SBX_DIR/policy" "$T/policy.calls"
+out=$(echo "$AK" | "$AC" provider set-key capi 2>&1) || true
+check "claude api: set-key says where the key is, and shows its end only" bash -c 'grep -q "stored on this server (…0021; the proxy uses it for the sandboxes of capi jobs only" <<<"$1" && ! grep -q "$2" <<<"$1"' _ "$out" "$AK"
+check "... the key is in a private file" is "$(stat -c %a "$KF" "${KF%/*}" | xargs) $(cat "$KF")" "600 700 $AK"
+check "... an older custom secret is gone, no network rule for the host" bash -c "cmp -s '$FAKE_SBX_DIR/secrets' '$T/secrets.before' && ! grep -q anthropic '$FAKE_SBX_DIR/secret-store' && ! diff '$FAKE_SBX_DIR/policy' '$T/policy.calls' | grep -q 'allow network api.anthropic.com'"
+capi_idle() { local _; for _ in $(seq 80); do ! pgrep -f "agentctl _run $idC" >/dev/null || { sleep 0.2; continue; }; break; done; }
+capi_end() { for _ in $(seq 60); do [[ "$(tail -1 "$SCL")" == "rm anthropic ap-$1" ]] && return 0; sleep 0.25; done; return 1; }
+rm -f "$T/capi.seen"; idC=$(echo "paid job SLEEP=3" | ap start --profile small --provider capi 2>/dev/null)
+for _ in $(seq 80); do [[ -s "$SC/anthropic@ap-$idC" ]] && { cat "$SC/anthropic@ap-$idC" > "$T/capi.seen"; break; }; sleep 0.1; done
+check "claude api: the job's own sandbox gets the key" is "$(cat "$T/capi.seen" 2>/dev/null)" "$AK"
+ap wait "$idC" --timeout 60 >/dev/null || true
+check "... its Claude sends the placeholder, not a login" grep -q "env base=https://api.anthropic.com auth=agentpool-provider-capi-[0-9a-f]* oauth=none" "$FAKE_SBX_DIR/ap-$idC/home/agent/claude-args.log"
+check "... the key is taken back when the run ends" capi_end "$idC"
+check "... and the job is done" is "$(mf "$idC" .status)" done
+# While such a job runs, its scoped secret is no collision for the endpoint, a global one is.
+mkdir -p "$SC"; echo k > "$SC/anthropic@ap-other"
+check "claude api: a running job's own secret doesn't block a new key" bash -c "echo sk-ant-api03-own-key-0022 | '$AC' provider set-key capi 2>&1 | grep -q '…0022'"
+rm -f "$SC/anthropic@ap-other"; echo "service anthropic" >> "$FAKE_SBX_DIR/secrets"
+check "... a global anthropic secret does" bash -c "echo sk-ant-api03-own-key-0023 | '$AC' provider set-key capi 2>&1 | grep -q host_collision"
+cp "$T/secrets.before" "$FAKE_SBX_DIR/secrets"
+capi_idle; : > "$SCL"; rm -f "$T/capi.seen"; echo "go on SLEEP=3" | ap followup "$idC" >/dev/null 2>&1
+for _ in $(seq 80); do [[ -s "$SC/anthropic@ap-$idC" ]] && { cat "$SC/anthropic@ap-$idC" > "$T/capi.seen"; break; }; sleep 0.1; done
+check "claude api: a followup sends the key stored now" is "$(cat "$T/capi.seen" 2>/dev/null)" sk-ant-api03-own-key-0022
+ap wait "$idC" --timeout 60 >/dev/null || true; capi_end "$idC" || true
+idC2=$(echo "subscription job" | ap start --profile small 2>/dev/null); ap wait "$idC2" --timeout 60 >/dev/null || true
+nope "claude api: a job without the provider gets no key" grep -q "$idC2" "$SCL"
+capi_idle; touch "$FAKE_SBX_DIR/scoped.fail"; n0=$(wc -l < "$FAKE_SBX_DIR/ap-$idC/home/agent/claude-args.log"); cost0=$(mf "$idC" '"\(.cost_usd) \(.tokens_total.output)"')
+echo "again" | ap followup "$idC" >/dev/null 2>&1; ap wait "$idC" --timeout 60 >/dev/null || true; rm -f "$FAKE_SBX_DIR/scoped.fail"
+check "claude api: sbx refuses the key: the run fails with the reason, Claude is not started" is "$(mf "$idC" '"\(.status) \(.error)"') $(wc -l < "$FAKE_SBX_DIR/ap-$idC/home/agent/claude-args.log")" "failed could not give the sandbox the key of capi (sbx secret set failed) $n0"
+check "... and the run before it is not billed again" is "$(mf "$idC" '"\(.cost_usd) \(.tokens_total.output)"')" "$cost0"
+# A stopped run, and one whose runner was killed: the key goes back, too.
+capi_run() { local _; capi_idle; echo "$1" | ap followup "$idC" >/dev/null 2>&1; for _ in $(seq 80); do [[ -s "$SC/anthropic@ap-$idC" ]] && return 0; sleep 0.1; done; return 1; }
+check "claude api: a long run has the key" capi_run "long SLEEP=60"
+"$AC" tick >/dev/null 2>&1 || true
+check "... a tick leaves a running job's key alone" is "$(ls "$SC" | wc -l) $(mf "$idC" '"\(.status) \(.own_key)"')" "1 running true"
+cost1=$(mf "$idC" .cost_usd); touch "$FAKE_SBX_DIR/scoped.rmfail"; ap stop "$idC" >/dev/null 2>&1
+check "... sbx can't take it back: the job remembers it" is "$(ls "$SC" | wc -l) $(mf "$idC" .own_key)" "1 true"
+capi_idle; ap followup "$idC" --run "touch '$T/capi.ran'" >/dev/null 2>&1; ap wait "$idC" --timeout 60 >/dev/null || true
+check "... and a script step is not run with it" is "$(test -e "$T/capi.ran" && echo ran || echo no) $(mf "$idC" .error)" "no the API key of an earlier run could not be taken out of the sandbox; script not run"
+check "... nor billed" is "$(mf "$idC" .cost_usd)" "$cost1"
+rm -f "$FAKE_SBX_DIR/scoped.rmfail"; capi_idle; "$AC" tick >/dev/null 2>&1 || true
+check "... the next tick takes it back" is "$(ls "$SC" | wc -l) $(mf "$idC" '.own_key // "-"')" "0 -"
+capi_run "long SLEEP=60" || true; ap stop "$idC" >/dev/null 2>&1
+check "... ap stop takes it back" is "$(ls "$SC" | wc -l) $(mf "$idC" '.own_key // "-"')" "0 -"
+check "... and again" capi_run "long SLEEP=60"
+sed -i 's/^AUTO_RESUME=.*//' "$AGENT_POOL_CONFIG"; echo AUTO_RESUME=off >> "$AGENT_POOL_CONFIG"
+kill -KILL "$(mf "$idC" .runner_pid)"; pkill -f 'sleep 60' || true; sleep 0.5; "$AC" tick >/dev/null 2>&1 || true
+check "... after a killed runner the tick does" is "$(ls "$SC" | wc -l) $(mf "$idC" '"\(.status) \(.own_key // "-")"')" "0 failed -"
+# Left behind all the same (say, sbx was down): not there for a script step.
+"$AC" status "$idC" >/dev/null; jq '.own_key = true' "$T/state/jobs/$idC/meta.json" > "$T/m.json" && cp "$T/m.json" "$T/state/jobs/$idC/meta.json"; echo "$AK" > "$SC/anthropic@ap-$idC"
+ap followup "$idC" --run "ls '$SC' | wc -l > '$T/capi.left'" >/dev/null 2>&1; ap wait "$idC" --timeout 60 >/dev/null || true
+check "claude api: a script step never has the key" is "$(cat "$T/capi.left" 2>/dev/null)" 0
+"$AC" provider edit capi --disable >/dev/null 2>&1; capi_idle; echo "x" | ap followup "$idC" >/dev/null 2>&1; ap wait "$idC" --timeout 60 >/dev/null || true
+check "claude api: a disabled endpoint's followup fails" is "$(mf "$idC" .error)" "provider capi is disabled or its host is not approved"
+"$AC" provider edit capi --enable >/dev/null 2>&1
+rm -f "$T/state/.providers-reconcile"; "$AC" tick >/dev/null 2>&1 || true
+check "claude api: the tick finds the key file" is "$(reg '.providers.capi.key.drift')" null
+mv "$KF" "$KF.away"; rm -f "$T/state/.providers-reconcile"; "$AC" tick >/dev/null 2>&1 || true
+check "... and flags a missing one" is "$(reg '.providers.capi.key.drift')" "key file missing"
+mv "$KF.away" "$KF"
+check "claude api: export-config warns instead of a set-custom line" bash -c "'$AC' provider export-config | grep -q 'would log out every Claude job' && ! '$AC' provider export-config | grep -q 'set-custom --host api.anthropic.com'"
+"$AC" provider rm-key capi >/dev/null 2>&1 || true
+check "claude api: rm-key deletes the file" is "$(ls "${KF%/*}" | wc -l) $(reg .providers.capi.key.set)" "0 false"
+capi_idle; echo "once more" | ap followup "$idC" >/dev/null 2>&1 || true; ap wait "$idC" --timeout 60 >/dev/null || true
+check "... a followup then fails with the reason" is "$(mf "$idC" .error)" "no key is stored for capi (agentctl provider set-key capi)"
+printf 'steps:\n  a:\n    brief: x\n    provider: capi\n' > "$T/capi.yaml"
+check "claude api: flow check names the missing key" bash -c "ap flow check '$T/capi.yaml' 2>&1 | grep -q 'step a: no key is stored for provider capi'"
+cidC=$(printf 'steps:\n  h:\n    profile: small\n    run: "sleep 5"\n  t:\n    after: h\n    profile: small\n    brief: x\n' > "$T/capi2.yaml"; ap flow start "$T/capi2.yaml" 2>/dev/null)
+check "claude api: flow set refuses it without a key" bash -c "ap flow set '$cidC' t --provider capi 2>&1 | grep -q 'no key is stored for provider capi'"
+ap flow stop "$cidC" >/dev/null 2>&1 || true
+echo "api.anthropic.com $PHC" >> "$FAKE_SBX_DIR/secrets"
+"$AC" provider rm capi --force >/dev/null 2>&1
+nope "claude api: provider rm clears an older custom secret" grep -q "$PHC" "$FAKE_SBX_DIR/secrets"
+capi_idle; echo "x" | ap followup "$idC" --model claude-haiku-5-5 >/dev/null 2>&1 || true; ap wait "$idC" --timeout 60 >/dev/null || true
+check "claude api: a followup after provider rm fails" is "$(mf "$idC" .error)" "provider capi no longer exists on this server"
+printf 'PROVIDER_oldapi_URL=https://API.anthropic.com:443\n' >> "$AGENT_POOL_CONFIG"
+check "claude api: the old set-key path (root config) is refused for that host" bash -c "echo '$AK' | '$AC' provider set-key oldapi 2>&1 | grep -q 'needs a registry endpoint'"
+nope "claude api: its key never became a custom secret or an argument" grep -rq 'sk-ant-api03-own' "$FAKE_SBX_DIR/secret-store" "$FAKE_SBX_DIR/calls.log" "$T/state/providers.json" "$T/state/providers.log" "$T/state/jobs"
+for j in "$idC" "$idC2"; do ap delete "$j" >/dev/null 2>&1 || true; done
 for j in "$idL" "$idM" "$idV" "$idR" "$idH" "$idU" "$idY"; do ap delete "$j" >/dev/null 2>&1 || true; done
 cp "$T/config.before-p3" "$AGENT_POOL_CONFIG"
 rm -f "$PFILE" "$T/state/provider-"*-models.json
