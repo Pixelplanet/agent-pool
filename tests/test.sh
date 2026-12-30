@@ -5118,9 +5118,12 @@ check "a look during the launch doesn't take the job for one that never started"
 ap delete "$idw" --remote-branch >/dev/null
 # --- a pager on `ap logs` doesn't hold the job ---
 idw=$(ap start --local --desc "long log" --run 'seq 60000' 2>/dev/null); ap wait "$idw" --timeout 60 >/dev/null || true
-{ ap logs "$idw" --tail 100000 2>/dev/null || true; } | { sleep 8; cat > "$T/long.log"; } & p=$!
-sleep 1; check "a pager on ap logs doesn't hold the job" timeout 5 "$ROOT/client/ap" delete "$idw"
-wait "$p" || true; check "  and all of it is shown" grep -qx 60000 "$T/long.log"
+# (The reader takes one line and then nothing until the delete is through, however slow this computer is.)
+{ ap logs "$idw" --tail 100000 2>/dev/null || true; } | { IFS= read -r _; : > "$T/pager.on"
+  for _ in $(seq 600); do [[ ! -e "$T/pager.off" ]] || break; sleep 0.1; done; cat > "$T/long.log"; } & p=$!
+for _ in $(seq 300); do [[ ! -e "$T/pager.on" ]] || break; sleep 0.1; done
+check "a pager on ap logs doesn't hold the job" timeout 45 "$ROOT/client/ap" delete "$idw"
+: > "$T/pager.off"; wait "$p" || true; check "  and all of it is shown" grep -qx 60000 "$T/long.log"
 # --- a repository without GitHub ---
 git remote remove origin
 idn=$(ap start --local --desc "no remote" --run 'git remote | wc -l' 2>/dev/null); out=$(ap wait "$idn" --timeout 60)
