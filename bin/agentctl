@@ -107,7 +107,7 @@ VIBE_SBX_KIT=docker.io/sbx/vibe:2.25.5   # the kit reference (credential + netwo
 # The image: docker.io/sbx/vibe-image is DISCONTINUED (frozen at its 20261216 build, vibe 3.2.4), so it is pinned by
 # digest; empty = the kit's own image (vibe 2.25.5), which VIBE_VERSION then replaces.
 VIBE_SBX_TEMPLATE=docker.io/sbx/vibe-image@sha256:26ffb93ad37d054c0171e2ebacf1e1c6c9cad96c4084bb86d882642577313128
-VIBE_VERSION=3.2.7        # installed with `uv tool install` at provision and before every run when the VM's vibe differs; empty = what the image has
+VIBE_VERSION=3.2.10       # installed with `uv tool install` at provision and before every run when the VM's vibe differs; empty = what the image has
 VIBE_KIT_ARGS=
 VIBE_DEFAULT_EFFORT=      # Vibe's --thinking level when a job names none (empty = the model's own)
 VIBE_EFFORTS="low high max"   # the --effort words a vibe job may use (what Mistral 5 Flash/Nano accept; Vibe desktop shows the same three)
@@ -428,7 +428,7 @@ vibe_env_forbidden() { local n=${1%%=*}; [[ "$n" == MISTRAL_* || "$n" == *API_KE
 check_vibe_config() {
   [[ -n "${VIBE_SBX_KIT// /}" && "$VIBE_SBX_KIT" != *[[:space:]]* ]] || die "invalid VIBE_SBX_KIT (a kit reference such as docker.io/sbx/vibe:2.25.5)"
   [[ "$VIBE_SBX_TEMPLATE" != *[[:space:]]* ]] || die "invalid VIBE_SBX_TEMPLATE (an image reference such as docker.io/sbx/vibe-image@sha256:..., or empty)"
-  [[ -z "$VIBE_VERSION" || "$VIBE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "invalid VIBE_VERSION '$VIBE_VERSION' (a release such as 3.2.7, or empty for the image's own)"
+  [[ -z "$VIBE_VERSION" || "$VIBE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "invalid VIBE_VERSION '$VIBE_VERSION' (a release such as 3.2.10, or empty for the image's own)"
   [[ -z "$VIBE_DEFAULT_EFFORT" ]] || valid_vibe_effort "$VIBE_DEFAULT_EFFORT" \
     || die "invalid VIBE_DEFAULT_EFFORT '$VIBE_DEFAULT_EFFORT' (one of: $VIBE_EFFORTS)"
   [[ -z "$VIBE_DEFAULT_MODEL" || "$VIBE_DEFAULT_MODEL" =~ $RE_VIBE ]] || die "invalid VIBE_DEFAULT_MODEL '$VIBE_DEFAULT_MODEL'"
@@ -1945,7 +1945,7 @@ vibe_price_of() {
 # (key from MISTRAL_API_KEY, the sbx proxy's sentinel), one [[models]] entry per model the job may
 # use, with its prices from VIBE_PRICES (so Vibe's --max-price works; the bill is computed on the host), telemetry, update
 # checks, connectors, the model catalog and experiments off, session logging on (the session log is the
-# usage fallback). Only keys Vibe 3.2.x accepts (checked with VIBE_STRICT_CONFIG=1 on 3.2.4 and 3.2.7:
+# usage fallback). Only keys Vibe 3.2.x accepts (checked with VIBE_STRICT_CONFIG=1 on 3.2.4, 3.2.7 and 3.2.10:
 # `vibe_code_enabled` is retired, `enable_auto_update` has no effect, both are gone). Model names match
 # RE_VIBE (no quote or backslash), so they are safe inside TOML strings.
 vibe_config() {   # MODEL

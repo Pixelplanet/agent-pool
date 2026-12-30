@@ -575,7 +575,7 @@ and the last error; `ap models` lists the `codex` target with codex's live model
 
 ## Mistral Vibe harness (Vibe API key)
 `--harness vibe` (flow step: `harness: vibe`) runs Mistral's coding agent `vibe` (**3.x**, programmatic mode,
-3.2.7 at the time of writing) in a sandbox made from Docker's Vibe kit, authenticated by the admin's **Vibe API key**, the one the
+3.2.10 at the time of writing) in a sandbox made from Docker's Vibe kit, authenticated by the admin's **Vibe API key**, the one the
 Mistral subscription gives (no browser or OIDC sign-in inside VMs). `ap vibe` shows whether it is enabled,
 whether the `mistral` secret is stored, the Vibe version, models and caps; `ap models` lists the `vibe` target.
 - **When:** only when the user asks for Mistral/Vibe. Pick a model from `ap models` (`VIBE_MODELS`;
@@ -610,7 +610,7 @@ whether the `mistral` secret is stored, the Vibe version, models and caps; `ap m
   - `VIBE_SBX_TEMPLATE` is the **image** (`sbx create -t`): `docker.io/sbx/vibe-image`, pinned by digest to
     its `20261216-6ebceacf...` build (vibe 3.2.4). **That image is discontinued**: Docker froze it and it gets
     no updates, so it can only ever be as new as 3.2.4.
-  - `VIBE_VERSION` (default `3.2.7`) is therefore the update path: at provision **and at the start of every run**
+  - `VIBE_VERSION` (default `3.2.10`) is therefore the update path: at provision **and at the start of every run**
     (a followup on a kept VM too), if the VM's `vibe --version` differs, agentctl runs `uv tool install --force "mistral-vibe==$VIBE_VERSION"` as the agent user (PyPI is
     reachable from the VM; the time it took is in the job's runner log, `ap logs ID --runner`). If that fails the
     job fails at once with `provisioning failed: could not install mistral-vibe==X ...` (no model call, no key

@@ -4039,9 +4039,9 @@ check "provision: global --no-input first, the image template pinned by digest, 
   [[ -n \"\$ca\" && \"\$ca\" == *' --kit-arg demo=1 '* && \"\$ca\" == *' -e VIBE_TEST_VAR=1 '* &&
      \"\$ca\" == *' -t docker.io/sbx/vibe-image@sha256:26ffb93ad37d054c0171e2ebacf1e1c6c9cad96c4084bb86d882642577313128 docker.io/sbx/vibe:2.25.5' ]]"
 check "provision: the VM's vibe (the template's 3.2.4) is replaced by VIBE_VERSION with uv tool install --force, as the agent user" bash -c "
-  [[ \$(cat '$VX/uv-args') == 'tool install --force mistral-vibe==3.2.7' && \$(cat '$VX/.vibe-version') == 3.2.7 ]] &&
-  grep -q 'installing mistral-vibe==3.2.7' '$T/state/jobs/$idV/runner.log' && grep -qE 'installed vibe 3.2.7 in [0-9]+s' '$T/state/jobs/$idV/runner.log'"
-check "the Vibe version used is recorded on the job and the run" is "$(mf "$idV" '"\(.vibe_version) \(.run_log[0].vibe_version)"')" "3.2.7 3.2.7"
+  [[ \$(cat '$VX/uv-args') == 'tool install --force mistral-vibe==3.2.10' && \$(cat '$VX/.vibe-version') == 3.2.10 ]] &&
+  grep -q 'installing mistral-vibe==3.2.10' '$T/state/jobs/$idV/runner.log' && grep -qE 'installed vibe 3.2.10 in [0-9]+s' '$T/state/jobs/$idV/runner.log'"
+check "the Vibe version used is recorded on the job and the run" is "$(mf "$idV" '"\(.vibe_version) \(.run_log[0].vibe_version)"')" "3.2.10 3.2.10"
 nope "provision: never the Claude env file, never an API key variable" bash -c "grep -E \"^sbx --no-input create --name ap-$idV \" '$FAKE_SBX_DIR/calls.log' | grep -qE -- '--env-file|API_KEY|CLAUDE_CODE|OPENAI|MISTRAL'"
 check "fresh run: programmatic streaming mode in the repo, Vibe's own time limit, an output dir, a session id of ours, the job's model, no --resume" matches "$(head -1 "$VX/vibe-args")" \
   "^-p --output streaming --trust --workdir .*/home/agent/workspace/repo --agent auto-approve --time-limit [0-9]+ --output-dir .*/home/agent/vibe-out --session-id [0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12} --model mistral-5-flash$"
@@ -4133,9 +4133,9 @@ check "empty VIBE_SBX_TEMPLATE: the kit's own image (no -t)" bash -c "ca=\$(grep
 cp "$T/config.vibe-on" "$AGENT_POOL_CONFIG"
 idVf=$(echo "install fails" | FAKE_UV_FAIL=1 ap start --profile small --harness vibe --desc uvfail 2>/dev/null); ap wait "$idVf" --timeout 60 >/dev/null || true
 check "a failed version install fails the job, clearly (no run, no model call)" is "$(mf "$idVf" '"\(.status) \(.runs)"'):$([[ ! -e "$FAKE_SBX_DIR/ap-$idVf/home/agent/vibe-args" ]] && echo noargs)" "failed 1:noargs"
-check "the job error names the version, the cause and what to check" matches "$(mf "$idVf" .error)" '^provisioning failed: could not install mistral-vibe==3\.2\.7 in the sandbox \(.*Failed to fetch.*\); check VIBE_VERSION and the sandbox.s access to PyPI \(see: agentctl logs ID --runner\)$'
+check "the job error names the version, the cause and what to check" matches "$(mf "$idVf" .error)" '^provisioning failed: could not install mistral-vibe==3\.2\.10 in the sandbox \(.*Failed to fetch.*\); check VIBE_VERSION and the sandbox.s access to PyPI \(see: agentctl logs ID --runner\)$'
 idVg=$(echo "wrong version" | FAKE_UV_WRONG=1 ap start --profile small --harness vibe --desc uvwrong 2>/dev/null); ap wait "$idVg" --timeout 60 >/dev/null || true
-check "an install that leaves another version is a failure too" matches "$(mf "$idVg" .error)" "^provisioning failed: installed mistral-vibe==3\\.2\\.7 but the sandbox's vibe reports '3\\.2\\.4'"
+check "an install that leaves another version is a failure too" matches "$(mf "$idVg" .error)" "^provisioning failed: installed mistral-vibe==3\\.2\\.10 but the sandbox's vibe reports '3\\.2\\.4'"
 # --- effort: Vibe's --thinking, on a new session only ---
 idVt=$(echo "think hard" | ap start --profile small --harness vibe --desc think --effort high 2>/dev/null); ap wait "$idVt" --timeout 60 >/dev/null || true
 VT="$FAKE_SBX_DIR/ap-$idVt/home/agent"
@@ -4156,8 +4156,8 @@ check "a followup asking for another effort/model on the resumed session is told
   [[ \$(jq -r '.run_log[-1].model_note' '$T/state/jobs/$idVt/meta.json') == 'model mistral-5-nano requested, but the resumed session keeps mistral-5-flash (use --fresh to switch)' ]]"
 check "model_used is what the session really ran" is "$(mf "$idVt" .model_used)" mistral-5-flash
 check "a resume is billed at the model the host started the session with (not the model asked for in the followup)" is "$(mf "$idVt" '"\(.vibe_session_model) \(.run_log[-1].vibe_billed_model)"')" "mistral-5-flash mistral-5-flash"
-check "ap result --json: the run's vibe_version and the resume model note" is "$(ap result "$idVt" --json | jq -r '.runs[-1] | "\(.vibe_version) \(.model_note)"')" "3.2.7 model mistral-5-nano requested, but the resumed session keeps mistral-5-flash (use --fresh to switch)"
-check "ap result (text): vibe version and the model note on the run line" bash -c "ap result '$idVt' | grep -E '^  run [0-9]+ .*\| vibe 3\.2\.7 \| note: model mistral-5-nano requested, but the resumed session keeps mistral-5-flash'"
+check "ap result --json: the run's vibe_version and the resume model note" is "$(ap result "$idVt" --json | jq -r '.runs[-1] | "\(.vibe_version) \(.model_note)"')" "3.2.10 model mistral-5-nano requested, but the resumed session keeps mistral-5-flash (use --fresh to switch)"
+check "ap result (text): vibe version and the model note on the run line" bash -c "ap result '$idVt' | grep -E '^  run [0-9]+ .*\| vibe 3\.2\.10 \| note: model mistral-5-nano requested, but the resumed session keeps mistral-5-flash'"
 # The start line is decided when the followup is queued (_followup_report stores .report_*): the run
 # may already have finished (finalize clears .pending) before start_report prints, so these fields,
 # not the live state, are what the line above showed.
@@ -4256,8 +4256,8 @@ VX0="$FAKE_SBX_DIR/ap-$idV/home/agent"
 echo 2.25.5 > "$VX0/.vibe-version"; : > "$VX0/uv-args"
 echo "after the image changed" | ap followup "$idV" >/dev/null 2>&1; ap wait "$idV" --timeout 60 >/dev/null || true
 check "followup on a kept VM that still runs vibe 2.25.5: the install runs first, then the turn (3.x flags accepted)" bash -c "
-  [[ \$(cat '$VX0/uv-args') == 'tool install --force mistral-vibe==3.2.7' && \$(cat '$VX0/.vibe-version') == 3.2.7 && \$(tail -1 '$VX0/vibe-args') == *--resume* ]] &&
-  [[ \$(jq -r .status '$J/$idV/meta.json') == done ]] && grep -q 'vibe in the sandbox: 2.25.5; installing mistral-vibe==3.2.7' '$J/$idV/runner.log'"
+  [[ \$(cat '$VX0/uv-args') == 'tool install --force mistral-vibe==3.2.10' && \$(cat '$VX0/.vibe-version') == 3.2.10 && \$(tail -1 '$VX0/vibe-args') == *--resume* ]] &&
+  [[ \$(jq -r .status '$J/$idV/meta.json') == done ]] && grep -q 'vibe in the sandbox: 2.25.5; installing mistral-vibe==3.2.10' '$J/$idV/runner.log'"
 echo 2.25.5 > "$VX0/.vibe-version"; : > "$VX0/vibe-args"
 c0=$(mf "$idV" '"\(.cost_usd) \(.tokens_total.input) \(.tokens_total.output) \(.tokens_total.cache_read)"'); r0=$(mf "$idV" .runs)
 echo "install will fail" | FAKE_UV_FAIL=1 ap followup "$idV" >/dev/null 2>&1; ap wait "$idV" --timeout 60 >/dev/null || true
@@ -4270,8 +4270,8 @@ check "the previous run's result.md is not reported as this failed run's result"
   [[ \$(cat '$J/$idV/result.$((r0 + 1)).md') == '(worker wrote no result.md in run $((r0 + 1)))' ]]"
 check "a followup whose VM cannot be brought to VIBE_VERSION fails with a clear message, no vibe turn" bash -c "
   [[ \$(jq -r .status '$J/$idV/meta.json') == failed && ! -s '$VX0/vibe-args' ]] &&
-  jq -r .error '$J/$idV/meta.json' | grep -q '^vibe in the sandbox is not VIBE_VERSION 3.2.7 and could not be updated: could not install mistral-vibe==3.2.7'"
-echo 3.2.7 > "$VX0/.vibe-version"
+  jq -r .error '$J/$idV/meta.json' | grep -q '^vibe in the sandbox is not VIBE_VERSION 3.2.10 and could not be updated: could not install mistral-vibe==3.2.10'"
+echo 3.2.10 > "$VX0/.vibe-version"
 # --- a resume of a job from before vibe_session_model: billed at the requested model, never at model_used (set from the VM's export) ---
 idVl=$(echo "legacy" | ap start --profile small --harness vibe --desc legacy 2>/dev/null); ap wait "$idVl" --timeout 60 >/dev/null || true
 jq 'del(.vibe_session_model) | .model_used = "mistral-5-nano"' "$J/$idVl/meta.json" > "$J/$idVl/meta.tmp" && mv "$J/$idVl/meta.tmp" "$J/$idVl/meta.json"
@@ -4429,7 +4429,7 @@ ap chain stop "$cidS" >/dev/null 2>&1 || true; ap chain delete "$cidS" >/dev/nul
 # --- vibe status / smoke / key-help ---
 check "vibe status: the key is stored (name only; the value stays in sbx)" bash -c "st=\$('$AC' vibe status) && grep -q '^vibe: enabled=on kit=docker.io/sbx/vibe:2.25.5 ' <<<\"\$st\" && grep -q '^key: stored' <<<\"\$st\" && ! grep -q 'WARN' <<<\"\$st\""
 check "vibe status --json" is "$("$AC" vibe status --json | jq -c '[.enabled, .key, .models, .max_jobs, (.warnings | length)]')" '[true,"stored",["mistral-5-flash","mistral-5-nano"],0,0]'
-check "vibe status --json: template (pinned by digest), version, efforts, last_version" is "$("$AC" vibe status --json | jq -c '[(.template | test("^docker\\.io/sbx/vibe-image@sha256:[0-9a-f]{64}$")), .version, .efforts, .last_version]')" '[true,"3.2.7",["low","high","max"],"3.2.7"]'
+check "vibe status --json: template (pinned by digest), version, efforts, last_version" is "$("$AC" vibe status --json | jq -c '[(.template | test("^docker\\.io/sbx/vibe-image@sha256:[0-9a-f]{64}$")), .version, .efforts, .last_version]')" '[true,"3.2.10",["low","high","max"],"3.2.10"]'
 cp "$FAKE_SBX_DIR/secrets" "$T/secrets.save"; grep -vxF "service mistral" "$T/secrets.save" > "$FAKE_SBX_DIR/secrets" || true
 check "vibe status: no key stored -> MISSING and a WARN that says where to get one" bash -c "st=\$('$AC' vibe status) && grep -q '^key: MISSING' <<<\"\$st\" && grep -q 'WARN: no Vibe API key is stored (the sbx secret mistral): get one at https://chat.mistral.ai/code/extensions (Advanced)' <<<\"\$st\""
 cp "$T/secrets.save" "$FAKE_SBX_DIR/secrets"
@@ -4439,7 +4439,7 @@ sm=$("$AC" vibe status --smoke 2>&1) && rc=0 || rc=$?
 check "vibe status --smoke: one real request in a scratch VM, reported ok" bash -c "[[ \$1 == 0 ]] && grep -q '^smoke: ok (model mistral-5-flash, reply: vibe did the thing' <<<\"\$2\"" _ "$rc" "$sm"
 check "the smoke VM: no-input create from the template and the kit, the version install, removed afterwards" bash -c "
   grep -qE '^sbx --no-input create --name ap-vibe-smoke-[0-9a-f]+ .* -t docker.io/sbx/vibe-image@sha256:[0-9a-f]+ docker.io/sbx/vibe:2.25.5\$' '$FAKE_SBX_DIR/calls.log' &&
-  grep -qE 'exec ap-vibe-smoke-[0-9a-f]+ sh -c .*uv tool install --force .* _ 3.2.7\$' '$FAKE_SBX_DIR/calls.log' &&
+  grep -qE 'exec ap-vibe-smoke-[0-9a-f]+ sh -c .*uv tool install --force .* _ 3.2.10\$' '$FAKE_SBX_DIR/calls.log' &&
   grep -qE '^sbx( --no-input)? rm (-f|--force) ap-vibe-smoke-' '$FAKE_SBX_DIR/calls.log' && ! ls '$FAKE_SBX_DIR' | grep -q ap-vibe-smoke"
 check "the smoke removes the data volume its kit made, after the VM" bash -c "
   grep -qE '^sbx --no-input volume rm --force sandbox-volume-' '$FAKE_SBX_DIR/calls.log' && ! grep -q ap-vibe-smoke '$FAKE_SBX_DIR.volumes'/* 2>/dev/null"
@@ -5016,7 +5016,7 @@ idv=$(FAKE_SBX_NO_VOLUMES=1 ap start --local --harness vibe --desc t --run true 
 check "vibe: an sbx without volume commands: delete works, and changes nothing else" bash -c 'FAKE_SBX_NO_VOLUMES=1 ap delete "$1" >/dev/null && [[ $2 == 1 ]]' _ "$idv" "$(nvol)"
 rm -rf "$FAKE_SBX_DIR.volumes"
 idv=$(echo "build it" | MISTRAL_API_KEY=hostkey CLAUDE_CODE_OAUTH_TOKEN=hosttok ap start --local --harness vibe --effort high --desc "vibe work" 2>"$T/l.err")
-check "vibe: create arguments" is "$(made "$idv")" "$(common "$idv") -t ghcr.io/pixelplanet/vibe-image@sha256:1e3d564b5126798a597bfc069de1cca2c0d6a8ee06f2892d863eaa6e88e1a413 docker.io/sbx/vibe:2.25.5"
+check "vibe: create arguments" is "$(made "$idv")" "$(common "$idv") -t ghcr.io/pixelplanet/vibe-image@sha256:42f328b2ae9467732805bceaf5fde1b6b5867d427c6579c75c11a11f1cffa788 docker.io/sbx/vibe:2.25.5"
 out=$(ap wait "$idv" --timeout 60) || true
 check "vibe: done, with the result and its usage" bash -c '[[ "$1" == *": done | local"* && "$1" == *"vibe did the thing"* && "$1" == *"last run: vibe mistral-5-flash | in 2500 out 100 cache-r 2500 |"* ]]' _ "$out"
 check "vibe: its commit is here" git cat-file -e "sandbox/agent/$idv:vibe-work.txt"

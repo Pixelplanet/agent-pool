@@ -17,8 +17,8 @@ L_HOME=${AGENT_POOL_LOCAL_DIR:-$HOME/.agent-pool}
 L_JOBS=$L_HOME/local; L_CONF=$L_HOME/local.conf; L_CLAUDE_ENV=$L_HOME/claude.env
 L_ID_RE='^l-[0-9]{8}-[0-9]{6}-[0-9a-f]{4}([0-9a-f]{8})?$'   # cloud ids are longer
 L_SB_JOB=/home/agent/job
-L_VIBE_KIT=docker.io/sbx/vibe:2.25.5   # brings the credential wiring and network rules; the image has Vibe 3.2.7
-L_VIBE_TEMPLATE=ghcr.io/pixelplanet/vibe-image@sha256:1e3d564b5126798a597bfc069de1cca2c0d6a8ee06f2892d863eaa6e88e1a413
+L_VIBE_KIT=docker.io/sbx/vibe:2.25.5   # brings the credential wiring and network rules; the image has Vibe 3.2.10
+L_VIBE_TEMPLATE=ghcr.io/pixelplanet/vibe-image@sha256:42f328b2ae9467732805bceaf5fde1b6b5867d427c6579c75c11a11f1cffa788
 # Keys of this computer are never handed to sbx: it could pass them on, and an API key would pay instead
 # of the login. (A Claude job gets its token from claude.env.)
 L_NOKEYS=()

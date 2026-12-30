@@ -287,7 +287,7 @@ VIBE_SBX_TEMPLATE=docker.io/sbx/vibe-image@sha256:26ffb93ad37d054c0171e2ebacf1e1
 # `uv tool install --force mistral-vibe==$VIBE_VERSION` as the agent user (needs PyPI; a few seconds to a
 # minute; the job fails with a clear error if it cannot). x.y.z only. Empty = use what the image has.
 # To bump: set the new release, `agentctl vibe status --smoke`, re-capture tests/fixtures/vibe (its README).
-VIBE_VERSION=3.2.7
+VIBE_VERSION=3.2.10
 # Extra `--kit-arg` words (key=value) for `sbx create` (the published kit takes none but `agent`).
 VIBE_KIT_ARGS=
 # --effort for vibe jobs = Vibe's --thinking level (a new session only; a resumed one keeps its own). These

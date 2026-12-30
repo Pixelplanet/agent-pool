@@ -6,7 +6,7 @@ Everything else is REAL output of mistral-vibe 3.2.7 (`vibe -p --output streamin
 (fake-mistral.py: no Mistral key exists in the sandbox that built the harness), with the exact config agentctl writes
 (`vibe_config` is taken from bin/agentctl by capture.sh; only api_base points at the fake). The same scenarios on 3.2.4
 (the version in the discontinued docker.io/sbx/vibe-image template) gave identical stdout, stderr, exit codes and
-export.json fields. What the fake server says (the 429/500 bodies, token numbers: 1000 + 500 per message in the
+export.json fields. So did 3.2.10 (compared on 2026-12-30), so the fixtures were not captured again. What the fake server says (the 429/500 bodies, token numbers: 1000 + 500 per message in the
 conversation, half of them cached) is NOT what Mistral says; what Vibe prints around it is Vibe's.
 
 Re-capture (needs `uv tool install mistral-vibe==X`; ~1 min):

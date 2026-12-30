@@ -55,7 +55,7 @@ terminal it prints it) and never sees what you type. A start without the login i
 | | Login (`ap local login …`, runs) | Model (default) | `--effort` | Sandbox |
 |---|---|---|---|---|
 | `codex` | `sbx secret set openai --oauth`: your ChatGPT login | the CLI's own; `CODEX_MODEL` | `low` … `xhigh`, `max`, `ultra` | sbx's `codex` agent |
-| `vibe` | `sbx secret set mistral`: a Vibe API key from <https://chat.mistral.ai/code/extensions> (Advanced) | `mistral-5-flash`; `VIBE_MODEL` | `low`, `high`, `max` | kit `docker.io/sbx/vibe` with an image that has Vibe 3.2.7; `VIBE_TEMPLATE` |
+| `vibe` | `sbx secret set mistral`: a Vibe API key from <https://chat.mistral.ai/code/extensions> (Advanced) | `mistral-5-flash`; `VIBE_MODEL` | `low`, `high`, `max` | kit `docker.io/sbx/vibe` with an image that has Vibe 3.2.10; `VIBE_TEMPLATE` |
 | `agy` | a scratch sandbox with the kit: Google sign-in in your browser | the CLI's own; `AGY_MODEL` | `low` … `max` | sbx's `shell` agent with the kit `kits/antigravity-mixin`; `AGY_KIT` |
 
 - **Secrets** stay in `sbx`'s proxy: the sandbox sees placeholders. `ap` hands no `OPENAI_*`, `CODEX_API_KEY`,
